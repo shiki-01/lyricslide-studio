@@ -188,6 +188,7 @@
 	// --- Export tab state ---
 	let exportFormat = $state<FormatKind>('lyricslide-json');
 	let lrcDigits = $state<2 | 3>(3);
+	let includeWords = $state(true);
 	let copyFeedback = $state(false);
 	let videoIdInput = $state('');
 
@@ -203,7 +204,7 @@
 					album: projectStore.project.album,
 					lines: projectStore.lines
 				},
-				{ digits: lrcDigits }
+				{ digits: lrcDigits, includeWords }
 			);
 		})()
 	);
@@ -474,6 +475,13 @@
 										<option value={2}>2桁</option>
 										<option value={3}>3桁</option>
 									</select>
+								</label>
+							{/if}
+
+							{#if exportFormat === 'lyricslide-json'}
+								<label class="flex items-center gap-2 text-xs text-slate-400">
+									<input type="checkbox" bind:checked={includeWords} class="accent-cyan-400" />
+									<span>単語タイムスタンプ（単語追従）を含める（LyricSlide / ytm-rs 対応）</span>
 								</label>
 							{/if}
 

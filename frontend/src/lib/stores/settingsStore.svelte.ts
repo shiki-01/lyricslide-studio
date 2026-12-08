@@ -11,6 +11,7 @@ import {
 	clampOverlayBgOpacity,
 	clampOverlayWidth,
 	normalizeHighlightStyle,
+	normalizeWordSync,
 	type DisplayMode,
 	type SettingsData
 } from '$lib/types/settings';
@@ -57,7 +58,8 @@ function normalizeSettings(raw: Partial<SettingsData> | undefined): SettingsData
 		overlayBgOpacity: clampOverlayBgOpacity(
 			src.overlayBgOpacity ?? DEFAULT_SETTINGS.overlayBgOpacity
 		),
-		highlightStyle: normalizeHighlightStyle(src.highlightStyle)
+		highlightStyle: normalizeHighlightStyle(src.highlightStyle),
+		wordSync: normalizeWordSync(src.wordSync)
 	};
 }
 
@@ -132,7 +134,8 @@ export class SettingsStore {
 			},
 			overlayWidth: this.settings.overlayWidth,
 			overlayBgOpacity: this.settings.overlayBgOpacity,
-			highlightStyle: this.settings.highlightStyle
+			highlightStyle: this.settings.highlightStyle,
+			wordSync: this.settings.wordSync
 		};
 	}
 

@@ -28,7 +28,9 @@
 	const nextIndex = $derived(findNextLineIndex(effectiveLines, effectiveMs));
 	const activeLine = $derived<StudioLyricsLine | null>(activeIndex >= 0 ? effectiveLines[activeIndex] : null);
 	const nextLine = $derived<StudioLyricsLine | null>(nextIndex >= 0 ? effectiveLines[nextIndex] : null);
-	const wordState = $derived(extended ? findActiveWordState(activeLine, effectiveMs) : { wordIndex: -1, progress: 0 });
+	// Word-follow highlighting shows in extended preview, or in shiki-01/lyricslide-compatible mode when wordSync is on.
+	const showWords = $derived(extended || settings.wordSync);
+	const wordState = $derived(showWords ? findActiveWordState(activeLine, effectiveMs) : { wordIndex: -1, progress: 0 });
 
 	let listWrapEl: HTMLDivElement | undefined = $state();
 
@@ -146,7 +148,7 @@
 									<User size={10} />{line.formatProps.speaker}
 								</span>
 							{/if}
-							{#if extended && i === activeIndex && line.formatProps?.words?.length}
+							{#if showWords && i === activeIndex && line.formatProps?.words?.length}
 								{#each line.formatProps.words as word, wi (wi)}<span class={wordSpanClass(wi)}>{word.text}</span>{/each}
 							{:else}
 								{line.text}
@@ -166,7 +168,7 @@
 							</span>
 						{/if}
 						{#if activeLine}
-							{#if extended && activeLine.formatProps?.words?.length}
+							{#if showWords && activeLine.formatProps?.words?.length}
 								{#each activeLine.formatProps.words as word, wi (wi)}<span class={wordSpanClass(wi)}>{word.text}</span>{/each}
 							{:else}
 								{activeLine.text}
@@ -228,6 +230,22 @@
 			{/each}
 		</div>
 
+		<div class="flex items-center gap-1.5">
+			<span class="text-xs text-slate-400">単語追従:</span>
+			<button
+				type="button"
+				class={`rounded-md border px-2 py-0.5 text-xs transition-colors ${
+					settings.wordSync
+						? 'border-cyan-400/60 bg-cyan-400/10 text-cyan-300'
+						: 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+				}`}
+				aria-pressed={settings.wordSync}
+				onclick={() => updateSetting('wordSync', !settings.wordSync)}
+			>
+				{settings.wordSync ? 'ON' : 'OFF'}
+			</button>
+		</div>
+
 		<label class="flex items-center gap-2 text-xs text-slate-400">
 			<span class="w-24 shrink-0">文字サイズ</span>
 			<input
@@ -287,7 +305,7 @@
 		{#if extended}
 			<div class="flex items-center gap-1.5 pt-1 text-[11px] text-emerald-400">
 				<ListVideo size={12} />
-				拡張プレビュー: 配置・話者・背景コーラス・単語ハイライトを表示中
+				拡張プレビュー: 配置・話者・背景コーラスを追加表示中
 			</div>
 		{/if}
 	</div>

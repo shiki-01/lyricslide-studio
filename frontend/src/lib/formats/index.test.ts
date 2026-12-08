@@ -93,17 +93,22 @@ const RICH_LINES: StudioLyricsLine[] = [
 const RICH_PROJECT: ExportProject = { videoId: 'vid', title: 'Rich Song', artist: 'Artist', lines: RICH_LINES };
 
 describe('exportLyrics droppedFeatures', () => {
-	it('reports formatProps (words/align/speaker/background) as dropped for LyricSlide JSON, but keeps endTimestamp', () => {
+	it('reports align/speaker/background as dropped for LyricSlide JSON, but keeps endTimestamp and words (included by default)', () => {
 		const result = exportLyrics('lyricslide-json', RICH_PROJECT);
 		expect(result.droppedFeatures).toEqual(
 			expect.arrayContaining([
-				'word-level timing (formatProps.words)',
 				'horizontal alignment (formatProps.align)',
 				'speaker/style (formatProps.speaker)',
 				'background vocal flag (formatProps.isBackground)'
 			])
 		);
 		expect(result.droppedFeatures).not.toContain('line end timestamp (endTimestamp)');
+		expect(result.droppedFeatures).not.toContain('word-level timing (formatProps.words)');
+	});
+
+	it('reports word-level timing as dropped for LyricSlide JSON when includeWords is false', () => {
+		const result = exportLyrics('lyricslide-json', RICH_PROJECT, { includeWords: false });
+		expect(result.droppedFeatures).toContain('word-level timing (formatProps.words)');
 	});
 
 	it('reports word timing and endTimestamp as dropped for standard LRC', () => {

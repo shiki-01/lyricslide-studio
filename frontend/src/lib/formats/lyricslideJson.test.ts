@@ -133,3 +133,147 @@ describe('toPlainLyricsData / serializeLyricSlideJson round-trip', () => {
 		expect(reparsed).toHaveLength(2);
 	});
 });
+
+describe('word-level `words` support', () => {
+	it('parses and round-trips word timing through import -> toPlainLyricsData', () => {
+		const json = JSON.stringify({
+			videoId: 'v',
+			title: 't',
+			lines: [
+				{
+					timestamp: 1000,
+					endTimestamp: 3000,
+					text: 'Hello world',
+					words: [
+						{ text: 'Hello ', startMs: 1000, endMs: 2000 },
+						{ text: 'world', startMs: 2000, endMs: 3000 }
+					]
+				}
+			],
+			createdAt: 1,
+			updatedAt: 1
+		});
+		const parsed = parseLyricSlideJson(json);
+		expect(parsed.lines[0].formatProps?.words).toEqual([
+			{ text: 'Hello ', startMs: 1000, endMs: 2000 },
+			{ text: 'world', startMs: 2000, endMs: 3000 }
+		]);
+
+		const plain = toPlainLyricsData({
+			videoId: parsed.videoId,
+			title: parsed.title,
+			lines: parsed.lines,
+			createdAt: 1,
+			updatedAt: 1
+		});
+		expect(plain.lines[0].words).toEqual([
+			{ text: 'Hello ', startMs: 1000, endMs: 2000 },
+			{ text: 'world', startMs: 2000, endMs: 3000 }
+		]);
+	});
+
+	it('sanitizes invalid words (non-finite startMs, endMs <= startMs, empty text, non-array)', () => {
+		const json = JSON.stringify({
+			videoId: 'v',
+			title: 't',
+			lines: [
+				{
+					timestamp: 0,
+					text: 'line',
+					words: [
+						{ text: 'ok', startMs: 0, endMs: 500 },
+						{ text: '', startMs: 100 },
+						{ text: 'bad-start', startMs: 'x' },
+						{ text: 'bad-end', startMs: 100, endMs: 50 },
+						{ startMs: 100 }
+					]
+				},
+				{ timestamp: 1000, text: 'no words field' },
+				{ timestamp: 2000, text: 'not an array', words: 'nope' }
+			],
+			createdAt: 1,
+			updatedAt: 1
+		});
+		const parsed = parseLyricSlideJson(json);
+		expect(parsed.lines[0].formatProps?.words).toEqual([
+			{ text: 'ok', startMs: 0, endMs: 500 },
+			{ text: 'bad-end', startMs: 100 }
+		]);
+		expect(parsed.lines[1].formatProps).toBeUndefined();
+		expect(parsed.lines[2].formatProps).toBeUndefined();
+	});
+
+	it('restores formatProps.isBackground when every word is marked bg', () => {
+		const json = JSON.stringify({
+			videoId: 'v',
+			title: 't',
+			lines: [
+				{
+					timestamp: 0,
+					text: 'ooh',
+					words: [
+						{ text: 'ooh', startMs: 0, bg: true },
+						{ text: 'ahh', startMs: 500, bg: true }
+					]
+				},
+				{
+					timestamp: 1000,
+					text: 'mixed',
+					words: [
+						{ text: 'lead', startMs: 1000, bg: true },
+						{ text: 'word', startMs: 1500 }
+					]
+				}
+			],
+			createdAt: 1,
+			updatedAt: 1
+		});
+		const parsed = parseLyricSlideJson(json);
+		expect(parsed.lines[0].formatProps?.isBackground).toBe(true);
+		expect(parsed.lines[1].formatProps?.isBackground).toBeUndefined();
+	});
+
+	it('toPlainLyricsData strips Studio-only `confidence` from words and adds bg:true for background lines', () => {
+		const studioLines: StudioLyricsLine[] = [
+			{
+				id: 'x1',
+				timestamp: 0,
+				text: 'ooh ahh',
+				formatProps: {
+					isBackground: true,
+					words: [
+						{ text: 'ooh ', startMs: 0, endMs: 500, confidence: 0.8 },
+						{ text: 'ahh', startMs: 500, endMs: 1000, confidence: 0.9 }
+					]
+				}
+			}
+		];
+		const plain = toPlainLyricsData({
+			videoId: 'v',
+			title: 't',
+			lines: studioLines,
+			createdAt: 1,
+			updatedAt: 1
+		});
+		expect(plain.lines[0].words).toEqual([
+			{ text: 'ooh ', startMs: 0, endMs: 500, bg: true },
+			{ text: 'ahh', startMs: 500, endMs: 1000, bg: true }
+		]);
+	});
+
+	it('omits `words` when includeWords is false, even if the line has word timing', () => {
+		const studioLines: StudioLyricsLine[] = [
+			{
+				id: 'x1',
+				timestamp: 0,
+				text: 'hello',
+				formatProps: { words: [{ text: 'hello', startMs: 0 }] }
+			}
+		];
+		const plain = toPlainLyricsData(
+			{ videoId: 'v', title: 't', lines: studioLines, createdAt: 1, updatedAt: 1 },
+			{ includeWords: false }
+		);
+		expect('words' in plain.lines[0]).toBe(false);
+	});
+});

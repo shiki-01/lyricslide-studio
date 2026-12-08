@@ -1,4 +1,4 @@
-import type { LyricsData, LyricsLine, StudioLyricsLine } from '../types/lyrics';
+import type { LyricsData, LyricsLine, LyricsWord, StudioLyricsLine } from '../types/lyrics';
 import { generateLineId } from './id';
 
 export interface ParsedLyricSlideJson {
@@ -10,24 +10,54 @@ export interface ParsedLyricSlideJson {
 	updatedAt: number;
 }
 
+function toLyricsWords(raw: unknown): LyricsWord[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const words: LyricsWord[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== 'object') continue;
+		const w = item as { text?: unknown; startMs?: unknown; endMs?: unknown; bg?: unknown };
+		if (typeof w.text !== 'string' || w.text.length === 0) continue;
+		if (typeof w.startMs !== 'number' || !Number.isFinite(w.startMs)) continue;
+		const word: LyricsWord = { text: w.text, startMs: w.startMs };
+		if (typeof w.endMs === 'number' && Number.isFinite(w.endMs) && w.endMs > w.startMs) {
+			word.endMs = w.endMs;
+		}
+		if (w.bg === true) word.bg = true;
+		words.push(word);
+	}
+	return words.length > 0 ? words : undefined;
+}
+
 function toLyricsLine(raw: unknown): LyricsLine | null {
 	if (!raw || typeof raw !== 'object') return null;
-	const obj = raw as { timestamp?: unknown; endTimestamp?: unknown; text?: unknown };
+	const obj = raw as { timestamp?: unknown; endTimestamp?: unknown; text?: unknown; words?: unknown };
 	if (typeof obj.timestamp !== 'number' || !Number.isFinite(obj.timestamp)) return null;
 	const text = typeof obj.text === 'string' ? obj.text : String(obj.text ?? '');
 	const line: LyricsLine = { timestamp: obj.timestamp, text };
 	if (typeof obj.endTimestamp === 'number' && Number.isFinite(obj.endTimestamp)) {
 		line.endTimestamp = obj.endTimestamp;
 	}
+	const words = toLyricsWords(obj.words);
+	if (words) line.words = words;
 	return line;
 }
 
 function toStudioLine(line: LyricsLine): StudioLyricsLine {
+	const words = line.words?.length
+		? line.words.map((w) => ({
+				text: w.text,
+				startMs: w.startMs,
+				...(typeof w.endMs === 'number' ? { endMs: w.endMs } : {})
+			}))
+		: undefined;
+	const isBackground = words && words.length > 0 && line.words!.every((w) => w.bg === true) ? true : undefined;
+
 	return {
 		id: generateLineId(),
 		timestamp: line.timestamp,
 		text: line.text,
-		...(typeof line.endTimestamp === 'number' ? { endTimestamp: line.endTimestamp } : {})
+		...(typeof line.endTimestamp === 'number' ? { endTimestamp: line.endTimestamp } : {}),
+		...(words ? { formatProps: { words, ...(isBackground ? { isBackground: true } : {}) } } : {})
 	};
 }
 
@@ -89,8 +119,15 @@ export interface PlainLyricsProject {
 	updatedAt: number;
 }
 
-/** Strips Studio-only fields (`id`, `confidence`, `formatProps`) so the result loads unchanged in shiki-01/lyricslide. */
-export function toPlainLyricsData(project: PlainLyricsProject): LyricsData {
+/**
+ * Strips Studio-only fields (`id`, `confidence`, `formatProps`) so the result loads unchanged in
+ * shiki-01/lyricslide. By default (`includeWords: true`), `formatProps.words` is restored as plain
+ * `words` (with Studio-only fields like `confidence` stripped, and `bg: true` added to every word
+ * when the line's `formatProps.isBackground` is true) so word-level timing survives for LyricSlide /
+ * ytm-rs. Pass `includeWords: false` for the legacy line-only shape.
+ */
+export function toPlainLyricsData(project: PlainLyricsProject, opts?: { includeWords?: boolean }): LyricsData {
+	const includeWords = opts?.includeWords !== false;
 	return {
 		videoId: project.videoId,
 		title: project.title,
@@ -98,6 +135,16 @@ export function toPlainLyricsData(project: PlainLyricsProject): LyricsData {
 		lines: project.lines.map((line) => {
 			const out: LyricsLine = { timestamp: line.timestamp, text: line.text };
 			if (typeof line.endTimestamp === 'number') out.endTimestamp = line.endTimestamp;
+			const words = line.formatProps?.words;
+			if (includeWords && words && words.length > 0) {
+				const isBackground = line.formatProps?.isBackground === true;
+				out.words = words.map((w) => ({
+					text: w.text,
+					startMs: w.startMs,
+					...(typeof w.endMs === 'number' ? { endMs: w.endMs } : {}),
+					...(isBackground ? { bg: true } : {})
+				}));
+			}
 			return out;
 		}),
 		createdAt: project.createdAt,

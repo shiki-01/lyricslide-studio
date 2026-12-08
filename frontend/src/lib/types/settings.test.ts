@@ -5,7 +5,8 @@ import {
 	clampFontScale,
 	clampOverlayBgOpacity,
 	clampOverlayWidth,
-	normalizeHighlightStyle
+	normalizeHighlightStyle,
+	normalizeWordSync
 } from './settings';
 
 describe('DEFAULT_SETTINGS', () => {
@@ -13,6 +14,7 @@ describe('DEFAULT_SETTINGS', () => {
 		expect(DEFAULT_SETTINGS.displayMode).toBe('karaoke');
 		expect(DEFAULT_SETTINGS.highlightStyle).toBe('bg');
 		expect(DEFAULT_SETTINGS.overlay).toEqual({ right: 12, bottom: 12 });
+		expect(DEFAULT_SETTINGS.wordSync).toBe(true);
 	});
 });
 
@@ -57,5 +59,15 @@ describe('normalizeHighlightStyle', () => {
 		expect(normalizeHighlightStyle('bold')).toBe('bold');
 		expect(normalizeHighlightStyle('anything-else')).toBe('bg');
 		expect(normalizeHighlightStyle(undefined)).toBe('bg');
+	});
+});
+
+describe('normalizeWordSync', () => {
+	it('is false only when explicitly false, defaulting to true otherwise', () => {
+		expect(normalizeWordSync(false)).toBe(false);
+		expect(normalizeWordSync(true)).toBe(true);
+		expect(normalizeWordSync(undefined)).toBe(true);
+		expect(normalizeWordSync('false')).toBe(true);
+		expect(normalizeWordSync(0)).toBe(true);
 	});
 });

@@ -9,11 +9,20 @@
  * LyricSlide JSON.
  */
 
+/** Word-level timing within a plain `LyricsLine`, compatible with shiki-01/lyricslide. */
+export interface LyricsWord {
+	text: string;
+	startMs: number;
+	endMs?: number;
+	bg?: boolean;
+}
+
 /** A single lyrics line, compatible with shiki-01/lyricslide. */
 export interface LyricsLine {
 	timestamp: number; // ms
 	text: string;
 	endTimestamp?: number;
+	words?: LyricsWord[];
 }
 
 /** A full lyrics file, compatible with shiki-01/lyricslide. */

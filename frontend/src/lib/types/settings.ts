@@ -28,6 +28,7 @@ export interface SettingsData {
 	overlayWidth: number; // px
 	overlayBgOpacity: number; // 0 - 1
 	highlightStyle: HighlightStyle;
+	wordSync: boolean;
 }
 
 export const DEFAULT_SETTINGS: SettingsData = {
@@ -39,7 +40,8 @@ export const DEFAULT_SETTINGS: SettingsData = {
 	overlay: { right: 12, bottom: 12 },
 	overlayWidth: 320,
 	overlayBgOpacity: 1,
-	highlightStyle: 'bg'
+	highlightStyle: 'bg',
+	wordSync: true
 };
 
 export function clampNumber(n: number, min: number, max: number): number {
@@ -68,4 +70,8 @@ export function clampOverlayBgOpacity(n: number): number {
 
 export function normalizeHighlightStyle(input: unknown): HighlightStyle {
 	return input === 'bold' ? 'bold' : 'bg';
+}
+
+export function normalizeWordSync(v: unknown): boolean {
+	return v === false ? false : true;
 }

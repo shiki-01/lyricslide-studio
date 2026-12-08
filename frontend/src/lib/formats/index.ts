@@ -119,6 +119,8 @@ export interface ExportProject {
 export interface ExportOptions {
 	/** LRC/ELRC only: fractional digits for timestamps. Default 3. */
 	digits?: 2 | 3;
+	/** LyricSlide JSON only: include word-level timing as `words`. Default true. */
+	includeWords?: boolean;
 }
 
 export interface ExportResult {
@@ -161,19 +163,23 @@ export function exportLyrics(format: FormatKind, project: ExportProject, opts?: 
 
 	switch (format) {
 		case 'lyricslide-json': {
-			const data = toPlainLyricsData({
-				videoId: project.videoId ?? '',
-				title: project.title ?? '',
-				artist: project.artist,
-				lines: project.lines,
-				createdAt: Date.now(),
-				updatedAt: Date.now()
-			});
+			const includeWords = opts?.includeWords !== false;
+			const data = toPlainLyricsData(
+				{
+					videoId: project.videoId ?? '',
+					title: project.title ?? '',
+					artist: project.artist,
+					lines: project.lines,
+					createdAt: Date.now(),
+					updatedAt: Date.now()
+				},
+				{ includeWords }
+			);
 			return {
 				content: serializeLyricSlideJson([data]),
 				filename: `${baseName}.json`,
 				mimeType: 'application/json',
-				droppedFeatures: detectDroppedFeatures(project.lines, { endTimestamp: true })
+				droppedFeatures: detectDroppedFeatures(project.lines, { endTimestamp: true, words: includeWords })
 			};
 		}
 		case 'lrc':
