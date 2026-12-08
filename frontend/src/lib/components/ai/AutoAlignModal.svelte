@@ -5,6 +5,7 @@
 		CheckCircle2,
 		Clipboard,
 		Cpu,
+		Download,
 		FileAudio,
 		Hand,
 		Loader2,
@@ -99,11 +100,70 @@
 		{ id: 'post', label: '後処理・ボーカル反映' }
 	];
 
+	type InstallOs = 'mac' | 'windows' | 'linux';
+
+	interface OsInstallGuide {
+		label: string;
+		scriptPath: string;
+		scriptFilename: string;
+		installCommand: string;
+		oneLiner: string;
+		oneLinerNote: string;
+		restartSteps: string[];
+	}
+
+	const OS_INSTALL_GUIDES: Record<InstallOs, OsInstallGuide> = {
+		mac: {
+			label: 'macOS',
+			scriptPath: '/scripts/install-backend.sh',
+			scriptFilename: 'install-backend.sh',
+			installCommand: 'chmod +x install-backend.sh && ./install-backend.sh',
+			oneLiner:
+				'curl -LsSf https://raw.githubusercontent.com/shiki-01/lyricslide-studio/master/scripts/install-backend.sh | bash',
+			oneLinerNote: 'ダウンロードせずターミナルに直接ペーストして実行',
+			restartSteps: [
+				'Finder で「~/.lyricslide-studio/Start LyricSlide AI.command」をダブルクリック',
+				'または ターミナルで ~/.lyricslide-studio/start.sh を実行'
+			]
+		},
+		windows: {
+			label: 'Windows',
+			scriptPath: '/scripts/install-backend.ps1',
+			scriptFilename: 'install-backend.ps1',
+			installCommand: 'powershell -ExecutionPolicy Bypass -File install-backend.ps1',
+			oneLiner:
+				'irm https://raw.githubusercontent.com/shiki-01/lyricslide-studio/master/scripts/install-backend.ps1 | iex',
+			oneLinerNote: 'PowerShell に直接ペーストして実行',
+			restartSteps: ['「%USERPROFILE%\\.lyricslide-studio\\Start LyricSlide AI.bat」をダブルクリック']
+		},
+		linux: {
+			label: 'Linux',
+			scriptPath: '/scripts/install-backend.sh',
+			scriptFilename: 'install-backend.sh',
+			installCommand: 'chmod +x install-backend.sh && ./install-backend.sh',
+			oneLiner:
+				'curl -LsSf https://raw.githubusercontent.com/shiki-01/lyricslide-studio/master/scripts/install-backend.sh | bash',
+			oneLinerNote: 'ダウンロードせずターミナルに直接ペーストして実行',
+			restartSteps: ['~/.lyricslide-studio/start.sh を実行']
+		}
+	};
+
+	const INSTALL_OS_LIST: InstallOs[] = ['mac', 'windows', 'linux'];
+
+	function detectInstallOs(): InstallOs {
+		if (typeof navigator === 'undefined') return 'linux';
+		const ua = navigator.userAgent;
+		if (/Mac|iPhone|iPad|iPod/.test(ua)) return 'mac';
+		if (/Win/.test(ua)) return 'windows';
+		return 'linux';
+	}
+
 	// --- Step & connection state ---
 	let step = $state<ModalStep>('setup');
 	let backendUrlInput = $state(settingsStore.backendUrl);
 	let isRefreshingHealth = $state(false);
 	let copiedCommand = $state<string | null>(null);
+	let selectedInstallOs = $state<InstallOs>('linux');
 
 	// --- Alignment form options ---
 	let lyricsSource = $state<LyricsSourceMode>('project');
@@ -159,6 +219,9 @@
 		if (health.device === 'cuda') {
 			return health.gpuName ? `CUDA · ${health.gpuName}` : 'CUDA GPU';
 		}
+		if (health.device === 'mps') {
+			return 'MPS (Apple Silicon)';
+		}
 		return 'CPU モード';
 	});
 	const activeAudioLabel = $derived.by(() => {
@@ -173,6 +236,7 @@
 			playbackStore.hasOriginalAudio
 	);
 	const isSelectedEngineAvailable = $derived(availableEngines.includes(engine));
+	const osGuide = $derived(OS_INSTALL_GUIDES[selectedInstallOs]);
 	const canSubmit = $derived(
 		health !== null &&
 			hasReadyAudio &&
@@ -290,6 +354,7 @@
 			wasOpen = true;
 			step = 'setup';
 			backendUrlInput = settingsStore.backendUrl;
+			selectedInstallOs = detectInstallOs();
 			lyricsSource = projectStore.lines.length > 0 ? 'project' : 'paste';
 			runError = null;
 			activeJobId = null;
@@ -693,39 +758,90 @@
 						</div>
 					</div>
 
-					<!-- Startup commands -->
-					<section class="space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-4">
+					<!-- OS-specific no-clone install guide -->
+					<section class="space-y-3 rounded-lg border border-slate-800 bg-slate-950/70 p-4">
 						<div class="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
 							<Terminal class="h-3.5 w-3.5 text-emerald-400" />
-							ローカルバックエンド起動コマンド
+							クローン不要セットアップガイド
 						</div>
-						<div class="space-y-2">
-							{#each [
-								{ cmd: 'bun run dev:full', note: 'フロントエンド＋ローカル AI バックエンドを同時起動' },
-								{ cmd: 'bun run dev:backend', note: 'ローカル AI バックエンドのみ起動 (Cloudflare Pages 等から接続)' }
-							] as item (item.cmd)}
-								<div
-									class="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-[#0d111a] px-3 py-2"
+
+						<!-- OS tabs -->
+						<div class="flex gap-1.5 rounded-md border border-slate-800 bg-slate-950/50 p-1">
+							{#each INSTALL_OS_LIST as osKey (osKey)}
+								<button
+									type="button"
+									class="flex-1 rounded px-2 py-1.5 text-[11px] font-semibold transition {selectedInstallOs ===
+									osKey
+										? 'bg-emerald-500 text-slate-950'
+										: 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}"
+									onclick={() => (selectedInstallOs = osKey)}
 								>
-									<div class="min-w-0">
-										<code class="block font-mono text-xs text-emerald-300">{item.cmd}</code>
-										<span class="text-[11px] text-slate-400">{item.note}</span>
-									</div>
-									<button
-										type="button"
-										class="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-slate-800"
-										onclick={() => copyCommand(item.cmd)}
-									>
-										{#if copiedCommand === item.cmd}
-											<Check class="h-3 w-3 text-emerald-400" />
-											コピー済
-										{:else}
-											<Clipboard class="h-3 w-3" />
-											コピー
-										{/if}
-									</button>
-								</div>
+									{OS_INSTALL_GUIDES[osKey].label}
+								</button>
 							{/each}
+						</div>
+
+						<!-- 1. Download -->
+						<div class="space-y-1.5">
+							<div class="text-[11px] font-semibold text-slate-400">
+								① セットアップスクリプトをダウンロード
+							</div>
+							<a
+								href={osGuide.scriptPath}
+								download={osGuide.scriptFilename}
+								class="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+							>
+								<Download class="h-3.5 w-3.5" />
+								{osGuide.scriptFilename} をダウンロード
+							</a>
+						</div>
+
+						<!-- 2. Run commands -->
+						<div class="space-y-1.5">
+							<div class="text-[11px] font-semibold text-slate-400">② コマンドで実行</div>
+							<div class="space-y-2">
+								{#each [
+									{ cmd: osGuide.installCommand, note: 'ダウンロードしたフォルダ内で実行' },
+									{ cmd: osGuide.oneLiner, note: osGuide.oneLinerNote }
+								] as item (item.cmd)}
+									<div
+										class="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-[#0d111a] px-3 py-2"
+									>
+										<div class="min-w-0">
+											<code class="block break-all font-mono text-xs text-emerald-300"
+												>{item.cmd}</code
+											>
+											<span class="text-[11px] text-slate-400">{item.note}</span>
+										</div>
+										<button
+											type="button"
+											class="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-slate-800"
+											onclick={() => copyCommand(item.cmd)}
+										>
+											{#if copiedCommand === item.cmd}
+												<Check class="h-3 w-3 text-emerald-400" />
+												コピー済
+											{:else}
+												<Clipboard class="h-3 w-3" />
+												コピー
+											{/if}
+										</button>
+									</div>
+								{/each}
+							</div>
+						</div>
+
+						<!-- 3. Restart instructions -->
+						<div class="space-y-1.5">
+							<div class="text-[11px] font-semibold text-slate-400">③ 2回目以降の起動方法</div>
+							<ul class="space-y-1 text-xs text-slate-300">
+								{#each osGuide.restartSteps as line (line)}
+									<li class="flex items-start gap-1.5">
+										<span class="mt-0.5 shrink-0 text-emerald-400">・</span>
+										<span class="break-all">{line}</span>
+									</li>
+								{/each}
+							</ul>
 						</div>
 					</section>
 

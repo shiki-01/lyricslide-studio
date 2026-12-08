@@ -26,7 +26,7 @@ ai = [
 ]
 
 [project.scripts]
-lyricslide-backend = "lyricslide_backend.main:run"
+lyricslide-backend = "lyricslide_backend.cli:main"
 
 [dependency-groups]
 dev = [

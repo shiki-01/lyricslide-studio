@@ -4,6 +4,102 @@ YouTube 歌詞表示拡張機能 **[shiki-01/lyricslide](https://github.com/shik
 
 ブラウザ単体で完結する **純 Web モード** に加え、手元の PC で動作する **ローカル AI バックエンド** と連携することで、Demucs によるボーカル分離や `stable-ts` (Whisper) による強制アライメント・自動タイムライン生成も行えます。
 
+> **バックエンドなしで今すぐ試す（純 Web モード）**: `bun --cwd=frontend install && bun run dev` を実行するだけで、AI 機能以外の全機能（波形編集・タップ同期・全形式入出力など）を利用できます。
+
+---
+
+## ローカル AI バックエンドのセットアップ
+
+Demucs によるボーカル分離や `stable-ts` による強制アライメント・自動文字起こしを使うには、手元の PC でローカル AI バックエンドを起動しておく必要があります。
+
+### 方法 A: クローン不要の簡単セットアップ（推奨・エンドユーザー向け）
+
+リポジトリをクローンせず、OS別のインストールスクリプトを1つ実行するだけでセットアップできます。
+
+**macOS / Linux**
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/shiki-01/lyricslide-studio/master/scripts/install-backend.sh | bash
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/shiki-01/lyricslide-studio/master/scripts/install-backend.ps1 | iex
+```
+
+アプリ内の「ローカル AI バックエンド未接続」案内（AI 自動タイムライン生成モーダル）からも、OS別にスクリプトのダウンロードボタンと実行コマンドをコピーできます。
+
+スクリプトが自動で行うこと：
+
+1. `ffmpeg` / `uv` / `git` の導入状況を確認し、未導入なら OS別のインストールコマンドを案内（`uv` は未導入時に自動導入も選択可能）
+2. `~/.lyricslide-studio`（Windows は `%USERPROFILE%\.lyricslide-studio`）に **Python 3.12 の独立した仮想環境** を作成（既存のクローンや Python 環境と衝突しません）
+3. OS・GPU を自動判定し、適切な PyTorch を含めて `lyricslide-backend` をインストール
+   - **macOS**: Apple Silicon MPS / Intel CPU 対応版
+   - **Linux + NVIDIA GPU**: CUDA 12.8 対応版
+   - **Linux (GPU なし) / `--cpu-only`**: CPU 版
+4. 対話形式で **Whisper モデル**（`large-v3-turbo` 推奨 / `medium` / `small` / 後でダウンロード）と **Demucs モデル** の事前ダウンロードを選択（`--yes` 指定時は推奨デフォルトを自動選択）
+5. 起動用スクリプトを生成
+   - **macOS**: `~/.lyricslide-studio/Start LyricSlide AI.command`（Finder からダブルクリックで起動）、`~/.lyricslide-studio/start.sh`
+   - **Windows**: `%USERPROFILE%\.lyricslide-studio\Start LyricSlide AI.bat`（エクスプローラからダブルクリックで起動）
+   - **Linux**: `~/.lyricslide-studio/start.sh`
+
+**2回目以降の起動**は、上記で生成されたスクリプト（`.command` / `.bat` / `start.sh`）を実行するだけです。再インストールやコマンド実行は不要です。モデルを追加・再取得したい場合は、同じディレクトリの `setup-models.sh`（macOS/Linux）または `Setup Models.bat`（Windows）を実行してください。
+
+起動後、ブラウザで [lyricslide-studio.pages.dev](https://lyricslide-studio.pages.dev) を開けば、自動的にローカル AI バックエンド (`http://127.0.0.1:8765`) に接続されます。
+
+> **Mac でのモデル選びの目安**: メモリ 8GB の Mac は軽量な `small`、16GB 以上であれば既定の `large-v3-turbo`（高精度）を推奨します。
+
+主なオプション（`install-backend.sh --help` / `install-backend.ps1 -?` で一覧表示）：
+
+| オプション | 内容 |
+| --- | --- |
+| `--model <name>` | 事前取得する Whisper モデル（複数指定可） |
+| `--no-demucs` / `--no-vad` | Demucs / VAD モデルの事前取得をスキップ |
+| `--cpu-only` | GPU 自動検出を無効化し CPU 版 PyTorch を使用 |
+| `--yes` (`-Yes`) | すべての確認に自動で "yes" を返す（CI・非対話実行向け） |
+| `--dir <path>` (`-InstallDir`) | インストール先ディレクトリ（既定: `~/.lyricslide-studio`） |
+
+### 方法 B: リポジトリクローン（開発者向け）
+
+**必要要件**
+- **Python 3.12**（`>=3.12,<3.13`）
+- **[uv](https://docs.astral.sh/uv/)**（Python 仮想環境・依存管理）
+- **Node.js** / **[Bun](https://bun.sh/)**（フロントエンド・同時起動スクリプト用）
+- **FFmpeg**（`ffmpeg` コマンドが PATH 上で利用可能であること）
+- **GPU（推奨）**: NVIDIA GPU（CUDA 12.8 対応 PyTorch ホイールを使用）。GPU がない環境でも CPU モードで動作します（処理時間は長くなります）
+
+```bash
+# 1. Frontend 依存のインストール
+bun --cwd=frontend install
+
+# 2. Backend 依存のインストール（Demucs / stable-ts / PyTorch 込み）
+uv --directory backend sync --extra ai
+
+# 3. AI モデルの取得（Whisper / Demucs 等）
+uv --directory backend run lyricslide-backend setup
+
+# 4. Frontend + Local AI Backend を同時起動
+bun run dev:full
+```
+
+ローカル AI バックエンド単体で起動したい場合（Cloudflare Pages 等の HTTPS 配信ページから接続する場合）：
+
+```bash
+bun run dev:backend
+```
+
+デフォルトでは `http://127.0.0.1:8765` で待機します。必要に応じて以下の環境変数で挙動を変更できます。
+
+| 環境変数 | 既定値 | 説明 |
+| --- | --- | --- |
+| `LYRICSLIDE_HOST` | `127.0.0.1` | バインドアドレス |
+| `LYRICSLIDE_PORT` | `8765` | 待受ポート |
+| `LYRICSLIDE_CORS_ORIGINS` | *(空)* | 追加許可するオリジン（カンマ区切り。独自ドメイン配信時など） |
+| `LYRICSLIDE_CORS_ORIGIN_REGEX` | `*.pages.dev` / `localhost` / `127.0.0.1` | 許可オリジンの正規表現 |
+| `LYRICSLIDE_DEFAULT_LANGUAGE` | `ja` | デフォルト言語コード |
+| `LYRICSLIDE_DEFAULT_MODEL` | `large-v3-turbo` | デフォルト Whisper モデル |
+
 ---
 
 ## 主な機能
@@ -50,60 +146,6 @@ YouTube 歌詞表示拡張機能 **[shiki-01/lyricslide](https://github.com/shik
 | **② ローカル AI 連携モード** | 純 Web ＋ ローカル PC 上の FastAPI バックエンド (`http://127.0.0.1:8765`) | ①の全機能 ＋ Demucs ボーカル分離、`stable-ts` 強制アライメント／文字起こし、FFmpeg による動画ファイルからの音声抽出 |
 
 > バックエンドが起動していない場合でも、フロントエンドは自動的に純 Web モードとして動作し、AI 機能以外のすべてを利用できます。
-
----
-
-## セットアップ＆起動手順
-
-### 1. Frontend のみ（純 Web モード）
-
-**必要要件**
-- [Bun](https://bun.sh/)（パッケージインストール・開発サーバ・ビルド用）
-
-```bash
-# 依存パッケージのインストール
-bun --cwd=frontend install
-
-# 開発サーバの起動（デフォルト: http://localhost:5173）
-bun run dev
-```
-
-### 2. Local AI Backend 込み（フル構成）
-
-**必要要件**
-- **Python 3.12**（`>=3.12,<3.13`）
-- **[uv](https://docs.astral.sh/uv/)**（Python 仮想環境・依存管理）
-- **Node.js**（`bun run dev:full` の同時起動スクリプト用）
-- **FFmpeg**（`ffmpeg` コマンドが PATH 上で利用可能であること）
-- **GPU（推奨）**: NVIDIA GPU（CUDA 12.8 対応 PyTorch ホイールを使用）。GPU がない環境でも CPU モードで動作します（処理時間は長くなります）
-
-```bash
-# 1. Frontend 依存のインストール
-bun --cwd=frontend install
-
-# 2. Backend 依存のインストール（Demucs / stable-ts / PyTorch 込み）
-uv --directory backend sync --extra ai
-
-# 3. Frontend + Local AI Backend を同時起動
-bun run dev:full
-```
-
-ローカル AI バックエンド単体で起動したい場合（Cloudflare Pages 等の HTTPS 配信ページから接続する場合）：
-
-```bash
-bun run dev:backend
-```
-
-デフォルトでは `http://127.0.0.1:8765` で待機します。必要に応じて以下の環境変数で挙動を変更できます。
-
-| 環境変数 | 既定値 | 説明 |
-| --- | --- | --- |
-| `LYRICSLIDE_HOST` | `127.0.0.1` | バインドアドレス |
-| `LYRICSLIDE_PORT` | `8765` | 待受ポート |
-| `LYRICSLIDE_CORS_ORIGINS` | *(空)* | 追加許可するオリジン（カンマ区切り。独自ドメイン配信時など） |
-| `LYRICSLIDE_CORS_ORIGIN_REGEX` | `*.pages.dev` / `localhost` / `127.0.0.1` | 許可オリジンの正規表現 |
-| `LYRICSLIDE_DEFAULT_LANGUAGE` | `ja` | デフォルト言語コード |
-| `LYRICSLIDE_DEFAULT_MODEL` | `large-v3-turbo` | デフォルト Whisper モデル |
 
 ---
 
@@ -215,7 +257,7 @@ lyricslide-studio/
 │   │   ├── formats/   # LyricSlide JSON / LRC / ELRC / SRT / VTT / ASS / TTML パーサ・シリアライザ・バリデータ
 │   │   ├── storage/   # IndexedDB 永続化 (プロジェクト・音声キャッシュ)
 │   │   └── stores/    # Svelte 5 runes ストア (プロジェクト・再生・タイムライン・設定・Undo/Redo)
-│   └── static/        # Cloudflare Pages 用 _headers 等
+│   └── static/        # Cloudflare Pages 用 _headers 等、クローン不要インストーラ (scripts/ と同一コピー)
 ├── backend/           # FastAPI ローカル AI バックエンド (Demucs / stable-ts / FFmpeg / PNA 対応)
-└── scripts/           # 開発用同時起動スクリプト (dev-full.mjs)
+└── scripts/           # 開発用同時起動スクリプト (dev-full.mjs)、クローン不要インストーラ (install-backend.sh / .ps1)
 ```

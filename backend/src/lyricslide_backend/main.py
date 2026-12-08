@@ -101,8 +101,8 @@ class PrivateNetworkAccessMiddleware:
         await self.app(scope, receive, send_wrapper)
 
 
-def detect_cuda() -> tuple[DeviceType, str | None]:
-    """Safely detect CUDA availability and GPU name without failing if torch is absent."""
+def detect_device() -> tuple[DeviceType, str | None]:
+    """Safely detect accelerator device (`cuda` -> `mps` -> `cpu`) without failing if torch is absent."""
     if importlib.util.find_spec("torch") is None:
         return "cpu", None
     try:
@@ -111,9 +111,17 @@ def detect_cuda() -> tuple[DeviceType, str | None]:
         if torch.cuda.is_available():
             gpu_name = torch.cuda.get_device_name(0)
             return "cuda", gpu_name
+        mps_backend = getattr(torch.backends, "mps", None)
+        if mps_backend is not None and mps_backend.is_available():
+            return "mps", "Apple Silicon (MPS)"
     except Exception:
         return "cpu", None
     return "cpu", None
+
+
+def detect_cuda() -> tuple[DeviceType, str | None]:
+    """Backward-compatible alias for `detect_device()`."""
+    return detect_device()
 
 
 def detect_ffmpeg() -> bool:
@@ -186,7 +194,7 @@ def create_app(
 
     @application.get("/api/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
-        device, gpu_name = detect_cuda()
+        device, gpu_name = detect_device()
         return HealthResponse(
             status="ok",
             version=resolved_settings.version,
@@ -296,11 +304,12 @@ def create_app(
 app = create_app()
 
 
-def run() -> None:
-    """Run the local backend HTTP server."""
+def run(host: str | None = None, port: int | None = None) -> None:
+    """Run the local backend HTTP server (single worker process)."""
     settings = get_settings()
     uvicorn.run(
         "lyricslide_backend.main:app",
-        host=settings.host,
-        port=settings.port,
+        host=host if host is not None else settings.host,
+        port=port if port is not None else settings.port,
+        workers=1,
     )

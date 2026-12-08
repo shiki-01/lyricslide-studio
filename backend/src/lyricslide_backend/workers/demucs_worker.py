@@ -34,6 +34,24 @@ def _emit_json(stream: TextIO, payload: dict[str, Any]) -> None:
     stream.flush()
 
 
+def select_device(torch_module: Any, device_preference: str = "auto") -> str:
+    """Resolve Demucs execution device (`cuda` -> `mps` -> `cpu` when `auto`)."""
+    if device_preference in ("cuda", "mps", "cpu"):
+        if device_preference == "mps":
+            os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+        return device_preference
+
+    if torch_module.cuda.is_available():
+        return "cuda"
+
+    mps_backend = getattr(getattr(torch_module, "backends", None), "mps", None)
+    if mps_backend is not None and mps_backend.is_available():
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+        return "mps"
+
+    return "cpu"
+
+
 def run_demucs_separation(
     input_path: Path,
     output_path: Path,
@@ -62,6 +80,10 @@ def run_demucs_separation(
         f"Loading Demucs model '{model_name}'...",
     )
 
+    if device_preference in ("auto", "mps"):
+        # Enable CPU op fallback for unsupported MPS operators before PyTorch initializes MPS.
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
     with contextlib.redirect_stdout(sys.stderr):
         import numpy as np
         import soundfile as sf
@@ -70,13 +92,22 @@ def run_demucs_separation(
         from demucs.apply import apply_model
         from demucs.pretrained import get_model
 
-        if device_preference in ("cuda", "cpu"):
-            device = device_preference
-        else:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = select_device(torch, device_preference)
 
         model = get_model(model_name)
-        model.to(device)
+        if device == "mps":
+            try:
+                model.to(device)
+            except Exception as exc:
+                emit_progress(
+                    "demucs_loading",
+                    0.15,
+                    f"MPS model load failed ({exc}); falling back to cpu...",
+                )
+                device = "cpu"
+                model.to(device)
+        else:
+            model.to(device)
         model.eval()
 
         emit_progress(
@@ -103,18 +134,39 @@ def run_demucs_separation(
             f"Separating vocals on {device}...",
         )
 
-        with torch.inference_mode():
-            sources = apply_model(
-                model,
-                mix,
-                device=device,
-                shifts=1,
-                split=True,
-                overlap=0.25,
-                progress=False,
-            )
-        if device == "cuda":
-            torch.cuda.synchronize(0)
+        def _run_apply(target_device: str) -> Any:
+            with torch.inference_mode():
+                out = apply_model(
+                    model,
+                    mix,
+                    device=target_device,
+                    shifts=1,
+                    split=True,
+                    overlap=0.25,
+                    progress=False,
+                )
+            if target_device == "cuda":
+                torch.cuda.synchronize(0)
+            elif target_device == "mps":
+                mps_mod = getattr(torch, "mps", None)
+                if mps_mod is not None and hasattr(mps_mod, "synchronize"):
+                    mps_mod.synchronize()
+            return out
+
+        if device == "mps":
+            try:
+                sources = _run_apply("mps")
+            except Exception as exc:
+                emit_progress(
+                    "demucs_running",
+                    0.40,
+                    f"MPS separation failed ({exc}); falling back to cpu...",
+                )
+                device = "cpu"
+                model.to("cpu")
+                sources = _run_apply("cpu")
+        else:
+            sources = _run_apply(device)
 
         emit_progress(
             "demucs_running",
@@ -154,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="htdemucs", help="Demucs model name")
     parser.add_argument(
         "--device",
-        choices=["auto", "cuda", "cpu"],
+        choices=["auto", "cuda", "mps", "cpu"],
         default="auto",
         help="Execution device preference",
     )

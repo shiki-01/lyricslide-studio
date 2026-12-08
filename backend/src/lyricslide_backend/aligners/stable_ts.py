@@ -30,6 +30,14 @@ ModelLoader = Callable[[str, str], Any]
 
 
 def _resolve_device(preferred: str = "auto") -> str:
+    """Resolve alignment device.
+
+    Explicit ``"cuda"`` or ``"cpu"`` preferences are respected directly.
+    When ``preferred == "auto"``, only ``"cuda"`` -> ``"cpu"`` is selected:
+    Apple Silicon MPS is intentionally skipped because ``stable-ts`` (OpenAI
+    Whisper DTW alignment) frequently hits unimplemented MPS ops or produces
+    NaN timestamps on PyTorch MPS.
+    """
     if preferred in ("cuda", "cpu"):
         return preferred
     if importlib.util.find_spec("torch") is None:
@@ -37,6 +45,8 @@ def _resolve_device(preferred: str = "auto") -> str:
     try:
         import torch  # type: ignore[import-not-found]
 
+        # Intentionally resolve `auto` as `cuda` -> `cpu` (never `mps`):
+        # Whisper DTW alignment in stable-ts is prone to unimplemented ops / NaNs on MPS.
         return "cuda" if torch.cuda.is_available() else "cpu"
     except Exception:
         return "cpu"

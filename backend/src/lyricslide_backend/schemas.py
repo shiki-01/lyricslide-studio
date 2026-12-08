@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-DeviceType = Literal["cuda", "cpu"]
+DeviceType = Literal["cuda", "mps", "cpu"]
 EngineType = Literal["stable-ts", "ctc-forced-aligner"]
 EndTimestampMode = Literal["always", "gap", "never"]
 JobEventType = Literal[

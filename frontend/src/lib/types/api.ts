@@ -3,7 +3,7 @@
  * Mirrors backend/src/lyricslide_backend/schemas.py (camelCase JSON aliases).
  */
 
-export type DeviceType = 'cuda' | 'cpu';
+export type DeviceType = 'cuda' | 'mps' | 'cpu';
 export type EngineType = 'stable-ts' | 'ctc-forced-aligner';
 export type EndTimestampMode = 'always' | 'gap' | 'never';
 export type JobEventType = 'queued' | 'stage' | 'progress' | 'completed' | 'cancelled' | 'error';

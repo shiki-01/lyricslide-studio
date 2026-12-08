@@ -46,7 +46,7 @@ def test_health_endpoint_returns_camel_case_keys(client: TestClient) -> None:
     }
     assert set(payload.keys()) == expected_keys
     assert payload["status"] == "ok"
-    assert payload["device"] in ("cuda", "cpu")
+    assert payload["device"] in ("cuda", "mps", "cpu")
     assert isinstance(payload["ffmpegAvailable"], bool)
     assert isinstance(payload["demucsAvailable"], bool)
     assert isinstance(payload["availableEngines"], list)
