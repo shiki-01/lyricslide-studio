@@ -8,6 +8,7 @@
 		TriangleExclamationPoint,
 		User
 	} from '@lucide/svelte';
+	import { formatMsToTimestamp } from '$lib/formats/timestamp';
 	import { validateLines, type ValidationIssue } from '$lib/formats/validator';
 	import {
 		clampMoveOrResize,
@@ -25,6 +26,12 @@
 	} from '$lib/timeline/clipLayout';
 	import { findSnapPoint, type SnapTarget } from '$lib/timeline/snap';
 	import { msToPx, pxToMs, type TimeScaleParams } from '$lib/timeline/timeScale';
+	import {
+		WORDS_LINK_TOLERANCE_MS,
+		adjustWordEnd,
+		adjustWordStart,
+		moveWordSegment
+	} from '$lib/timeline/wordTimingOps';
 	import type { VadSegment } from '$lib/types/api';
 	import type { BpmGridSettings, StudioLyricsLine } from '$lib/types/lyrics';
 
@@ -120,7 +127,14 @@
 	let marquee = $state<MarqueeRect | null>(null);
 
 	// Active pointer interaction state
-	type InteractionKind = 'move' | 'resize-left' | 'resize-right' | 'marquee';
+	type InteractionKind =
+		| 'move'
+		| 'resize-left'
+		| 'resize-right'
+		| 'marquee'
+		| 'word-start'
+		| 'word-end'
+		| 'word-move';
 	interface DragState {
 		kind: InteractionKind;
 		pointerId: number;
@@ -138,9 +152,14 @@
 		wasAlreadySelected: boolean;
 		hadModifier: boolean;
 		nextLineStartMs: number | null;
+		/** Word index within `lineId`'s `formatProps.words`; set only for `word-*` interaction kinds. */
+		wordIndex?: number;
 	}
 	let dragState: DragState | null = null;
 	let isDragging = $state(false);
+
+	// Hovered word tick (for highlight + tooltip, independent of dragging)
+	let hoveredWord = $state<{ lineId: string; wordIndex: number } | null>(null);
 
 	let drawScale = $derived<TimeScaleParams>({
 		scrollLeftMs: scale.scrollLeftMs,
@@ -221,6 +240,48 @@
 	let snapGuidePx = $derived<number | null>(
 		activeSnap ? msToPx(activeSnap.ms, drawScale) : null
 	);
+
+	// Identifies the word-tick handle/segment currently being dragged, re-derived whenever
+	// `isDragging` flips (dragState itself is a plain, non-reactive variable).
+	let activeWordDrag = $derived.by<{
+		lineId: string;
+		wordIndex: number;
+		kind: 'word-start' | 'word-end' | 'word-move';
+	} | null>(() => {
+		if (!isDragging || !dragState || !dragState.lineId || dragState.wordIndex === undefined) {
+			return null;
+		}
+		if (
+			dragState.kind !== 'word-start' &&
+			dragState.kind !== 'word-end' &&
+			dragState.kind !== 'word-move'
+		) {
+			return null;
+		}
+		return { lineId: dragState.lineId, wordIndex: dragState.wordIndex, kind: dragState.kind };
+	});
+
+	// Floating feedback pill content for the word tick currently being dragged.
+	let dragFeedback = $derived.by<{ text: string; label: string; ms: number } | null>(() => {
+		const info = activeWordDrag;
+		if (!info) return null;
+		const activeLine = lines.find((l) => l.id === info.lineId);
+		const w = activeLine?.formatProps?.words?.[info.wordIndex];
+		if (!activeLine || !w) return null;
+
+		if (info.kind === 'word-end') {
+			const endMs = w.endMs ?? w.startMs;
+			return { text: w.text, label: formatMsToTimestamp(endMs), ms: endMs };
+		}
+		if (info.kind === 'word-move') {
+			const label =
+				w.endMs !== undefined
+					? `${formatMsToTimestamp(w.startMs)} – ${formatMsToTimestamp(w.endMs)}`
+					: formatMsToTimestamp(w.startMs);
+			return { text: w.text, label, ms: w.startMs };
+		}
+		return { text: w.text, label: formatMsToTimestamp(w.startMs), ms: w.startMs };
+	});
 
 	// Track container width via ResizeObserver
 	$effect(() => {
@@ -402,6 +463,44 @@
 		containerEl?.setPointerCapture(e.pointerId);
 	}
 
+	function handleWordPointerDown(
+		e: PointerEvent,
+		item: VisibleClipItem,
+		wordIndex: number,
+		kind: 'word-start' | 'word-end' | 'word-move'
+	): void {
+		if (e.button !== 0) return;
+		e.stopPropagation();
+
+		const words = item.line.formatProps?.words;
+		if (!words || wordIndex < 0 || wordIndex >= words.length) return;
+		const w = words[wordIndex];
+
+		const { x, y } = getLocalCoords(e.clientX, e.clientY);
+
+		dragState = {
+			kind,
+			pointerId: e.pointerId,
+			startClientX: e.clientX,
+			startClientY: e.clientY,
+			startLocalX: x,
+			startLocalY: y,
+			started: false,
+			lineId: item.line.id,
+			initialLines: cloneLines(lines),
+			dragSelectedIds: new Set([item.line.id]),
+			anchorOrigStartMs: w.startMs,
+			anchorOrigEndMs: w.endMs,
+			anchorEffectiveEndMs: item.geom.effectiveEndMs,
+			wasAlreadySelected: true,
+			hadModifier: false,
+			nextLineStartMs: null,
+			wordIndex
+		};
+
+		containerEl?.setPointerCapture(e.pointerId);
+	}
+
 	function handleTrackPointerDown(e: PointerEvent): void {
 		if (e.button !== 0 || !containerEl) return;
 		if (editingLineId) {
@@ -564,6 +663,60 @@
 				{ durationMs: durationMs > 0 ? durationMs : undefined, preventOverlap: true }
 			);
 			onPreviewLines?.(preview);
+			return;
+		}
+
+		if (
+			dragState.kind === 'word-start' &&
+			dragState.lineId &&
+			dragState.wordIndex !== undefined
+		) {
+			const rawTarget = Math.max(0, dragState.anchorOrigStartMs + rawDeltaMs);
+			const snapped = snapTimestamp(rawTarget, new Set(), dragState.initialLines, altPressed);
+			activeSnap = snapped.target;
+			const preview = adjustWordStart(
+				dragState.initialLines,
+				dragState.lineId,
+				dragState.wordIndex,
+				snapped.ms,
+				{ linkPrevEnd: !e.shiftKey, maxEndMs: dragState.anchorEffectiveEndMs }
+			);
+			onPreviewLines?.(preview);
+			return;
+		}
+
+		if (dragState.kind === 'word-end' && dragState.lineId && dragState.wordIndex !== undefined) {
+			const baseEndMs =
+				dragState.anchorOrigEndMs !== undefined
+					? dragState.anchorOrigEndMs
+					: dragState.anchorOrigStartMs + 1;
+			const rawTarget = baseEndMs + rawDeltaMs;
+			const snapped = snapTimestamp(rawTarget, new Set(), dragState.initialLines, altPressed);
+			activeSnap = snapped.target;
+			const preview = adjustWordEnd(
+				dragState.initialLines,
+				dragState.lineId,
+				dragState.wordIndex,
+				snapped.ms,
+				{ maxEndMs: dragState.anchorEffectiveEndMs }
+			);
+			onPreviewLines?.(preview);
+			return;
+		}
+
+		if (dragState.kind === 'word-move' && dragState.lineId && dragState.wordIndex !== undefined) {
+			const rawTarget = dragState.anchorOrigStartMs + rawDeltaMs;
+			const snapped = snapTimestamp(rawTarget, new Set(), dragState.initialLines, altPressed);
+			activeSnap = snapped.target;
+			const appliedDelta = Math.round(snapped.ms - dragState.anchorOrigStartMs);
+			const preview = moveWordSegment(
+				dragState.initialLines,
+				dragState.lineId,
+				dragState.wordIndex,
+				appliedDelta,
+				{ maxEndMs: dragState.anchorEffectiveEndMs }
+			);
+			onPreviewLines?.(preview);
 		}
 	}
 
@@ -597,9 +750,15 @@
 							: 'Move line'
 						: state.kind === 'resize-left'
 							? 'Adjust line start'
-							: state.anchorOrigEndMs === undefined
-								? 'Set line end'
-								: 'Adjust line end';
+							: state.kind === 'resize-right'
+								? state.anchorOrigEndMs === undefined
+									? 'Set line end'
+									: 'Adjust line end'
+								: state.kind === 'word-start'
+									? 'Adjust word start'
+									: state.kind === 'word-end'
+										? 'Adjust word end'
+										: 'Move word';
 				onCommitTransaction?.(label);
 			}
 		} else if (
@@ -781,7 +940,13 @@
 			{/if}
 
 			<!-- Clip content -->
-			<div class="relative z-10 flex h-full flex-col justify-between overflow-hidden px-2 py-1">
+			<div
+				class="relative z-10 flex h-full flex-col justify-between overflow-hidden px-2 pt-1 {item.showWordTicks &&
+				fp?.words &&
+				!isEditing
+					? 'pb-6'
+					: 'pb-1'}"
+			>
 				<!-- Top row: index + text or inline editor -->
 				{#if isEditing}
 					<input
@@ -888,26 +1053,100 @@
 				{/if}
 			</div>
 
-			<!-- Word timing boundary tick marks for a single selected clip -->
-			{#if item.showWordTicks && fp?.words}
+			<!-- Interactive word-timing band for a single selected clip: drag the ticks to retime words -->
+			{#if item.showWordTicks && fp?.words && !isEditing}
 				<div
-					class="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-3 overflow-hidden rounded-b-md bg-emerald-950/35"
+					role="presentation"
+					class="absolute inset-x-0 bottom-0 z-20 h-5 touch-none overflow-hidden rounded-b-md bg-emerald-950/40"
+					onpointerdown={(e) => e.stopPropagation()}
 				>
-					{#each fp.words as word, wIdx (wIdx)}
-						{@const tickX = msToPx(word.startMs, drawScale) - geom.leftPx}
-						{#if tickX >= 0 && tickX <= item.visualWidthPx}
+					{#each fp.words as w, wIdx (wIdx)}
+						{@const isLastWord = wIdx === fp.words.length - 1}
+						{@const effectiveWordEndMs =
+							w.endMs ?? fp.words[wIdx + 1]?.startMs ?? geom.effectiveEndMs}
+						{@const segStartPx = msToPx(w.startMs, drawScale) - geom.leftPx}
+						{@const segEndPx = msToPx(effectiveWordEndMs, drawScale) - geom.leftPx}
+						{@const clampedSegLeft = Math.max(0, segStartPx)}
+						{@const clampedSegWidth = Math.max(0, Math.min(item.visualWidthPx, segEndPx) - clampedSegLeft)}
+						{@const isHoveredWord = hoveredWord?.lineId === line.id && hoveredWord.wordIndex === wIdx}
+						{@const isDraggingThisWord =
+							activeWordDrag?.lineId === line.id && activeWordDrag.wordIndex === wIdx}
+						{@const nextGapMs =
+							!isLastWord && w.endMs !== undefined ? fp.words[wIdx + 1].startMs - w.endMs : null}
+						{@const hasGapAfter = isLastWord || (nextGapMs !== null && nextGapMs > WORDS_LINK_TOLERANCE_MS)}
+
+						{#if segEndPx >= 0 && segStartPx <= item.visualWidthPx}
+							<!-- Word segment body: drag to slide the whole span (moveWordSegment) -->
 							<div
-								class="absolute bottom-0 top-0 w-px bg-emerald-300/80"
-								style:left="{tickX}px"
-							></div>
+								role="presentation"
+								class="absolute inset-y-0 touch-none cursor-grab overflow-hidden transition-colors {isDraggingThisWord &&
+								activeWordDrag?.kind === 'word-move'
+									? 'bg-amber-400/30'
+									: isHoveredWord
+										? 'bg-emerald-400/30'
+										: 'bg-emerald-400/10'}"
+								style:left="{clampedSegLeft}px"
+								style:width="{clampedSegWidth}px"
+								title="「{w.text}」 {formatMsToTimestamp(w.startMs)} – {formatMsToTimestamp(
+									effectiveWordEndMs
+								)}"
+								onpointerenter={() => (hoveredWord = { lineId: line.id, wordIndex: wIdx })}
+								onpointerleave={() => (hoveredWord = null)}
+								onpointerdown={(e) => handleWordPointerDown(e, item, wIdx, 'word-move')}
+							>
+								{#if clampedSegWidth >= 22}
+									<span
+										class="pointer-events-none block truncate px-0.5 text-[9px] leading-5 text-emerald-200/80"
+									>
+										{w.text}
+									</span>
+								{/if}
+							</div>
 						{/if}
-						{#if word.endMs !== undefined}
-							{@const endTickX = msToPx(word.endMs, drawScale) - geom.leftPx}
-							{#if endTickX >= 0 && endTickX <= item.visualWidthPx}
+
+						<!-- Word start tick handle: sharp visual line, wide 10px hit zone (adjustWordStart) -->
+						{#if segStartPx >= -5 && segStartPx <= item.visualWidthPx + 5}
+							<div
+								role="presentation"
+								class="absolute inset-y-0 z-30 -ml-[5px] w-2.5 touch-none cursor-ew-resize"
+								style:left="{segStartPx}px"
+								title="Drag to adjust word start (Shift: detach from previous word, Alt: bypass snap)"
+								onpointerenter={() => (hoveredWord = { lineId: line.id, wordIndex: wIdx })}
+								onpointerleave={() => (hoveredWord = null)}
+								onpointerdown={(e) => handleWordPointerDown(e, item, wIdx, 'word-start')}
+							>
 								<div
-									class="absolute bottom-0 top-1 w-px bg-emerald-400/35"
-									style:left="{endTickX}px"
+									class="mx-auto h-full {isDraggingThisWord && activeWordDrag?.kind === 'word-start'
+										? 'w-[3px] bg-amber-300'
+										: isHoveredWord
+											? 'w-[3px] bg-amber-300/70'
+											: 'w-0.5 bg-emerald-300/85'}"
 								></div>
+							</div>
+						{/if}
+
+						<!-- Word end tick handle: only for an explicit end with a real gap before the next word (adjustWordEnd) -->
+						{#if w.endMs !== undefined && hasGapAfter}
+							{@const segEndHandlePx = msToPx(w.endMs, drawScale) - geom.leftPx}
+							{#if segEndHandlePx >= -5 && segEndHandlePx <= item.visualWidthPx + 5}
+								<div
+									role="presentation"
+									class="absolute inset-y-0 z-30 -ml-[5px] w-2.5 touch-none cursor-ew-resize"
+									style:left="{segEndHandlePx}px"
+									title="Drag to adjust word end (Alt: bypass snap)"
+									onpointerenter={() => (hoveredWord = { lineId: line.id, wordIndex: wIdx })}
+									onpointerleave={() => (hoveredWord = null)}
+									onpointerdown={(e) => handleWordPointerDown(e, item, wIdx, 'word-end')}
+								>
+									<div
+										class="mx-auto h-full {isDraggingThisWord &&
+										activeWordDrag?.kind === 'word-end'
+											? 'w-[3px] bg-amber-300'
+											: isHoveredWord
+												? 'w-[3px] bg-amber-300/70'
+												: 'w-0.5 bg-emerald-300/85'}"
+									></div>
+								</div>
 							{/if}
 						{/if}
 					{/each}
@@ -942,6 +1181,18 @@
 			>
 				{snapLabel(activeSnap.source)}
 			</span>
+		</div>
+	{/if}
+
+	<!-- Floating pill showing the word + exact timestamp currently being dragged -->
+	{#if dragFeedback}
+		{@const pillX = msToPx(dragFeedback.ms, drawScale)}
+		<div
+			class="pointer-events-none absolute z-40 -translate-x-1/2 whitespace-nowrap rounded bg-amber-500/95 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-950 shadow-lg"
+			style:left="{pillX}px"
+			style:bottom="32px"
+		>
+			「{dragFeedback.text}」 {dragFeedback.label}
 		</div>
 	{/if}
 </div>

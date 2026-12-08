@@ -28,3 +28,13 @@ export {
 	type DrawWaveformOptions,
 	type HiDpiCanvasSurface
 } from './canvasUtils';
+
+export {
+	WORDS_LINK_TOLERANCE_MS,
+	adjustWordEnd,
+	adjustWordStart,
+	moveWordSegment,
+	type AdjustWordEndOptions,
+	type AdjustWordStartOptions,
+	type MoveWordSegmentOptions
+} from './wordTimingOps';
