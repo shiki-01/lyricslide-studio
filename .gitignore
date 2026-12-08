@@ -1,0 +1,29 @@
+# Node
+node_modules/
+.svelte-kit/
+build/
+dist/
+.wrangler/
+.env
+.env.*
+!.env.example
+
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/.cache/
+*.pt
+*.pth
+*.onnx
+*.wav
+*.mp3
+*.flac
+*.m4a
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.orca/
+*.log

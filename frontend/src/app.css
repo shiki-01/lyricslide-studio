@@ -1,0 +1,22 @@
+@import 'tailwindcss';
+
+:root {
+	--color-studio-bg: #0b0d12;
+	--color-studio-surface: #141821;
+	--color-studio-surface-raised: #1c212c;
+	--color-studio-border: #2a3140;
+	--color-studio-text: #e7eaf0;
+	--color-studio-text-muted: #8c93a3;
+	--color-studio-accent: #6ee7b7;
+	--color-studio-accent-strong: #34d399;
+	--color-studio-danger: #f87171;
+	--font-studio-sans:
+		'Inter', system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif;
+}
+
+html,
+body {
+	background-color: var(--color-studio-bg);
+	color: var(--color-studio-text);
+	font-family: var(--font-studio-sans);
+}

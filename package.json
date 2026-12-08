@@ -1,0 +1,15 @@
+{
+	"name": "lyricslide-studio",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "bun --cwd=frontend run dev",
+		"dev:backend": "uv --directory backend run uvicorn lyricslide_backend.main:app --host 127.0.0.1 --port 8765 --workers 1",
+		"dev:full": "node scripts/dev-full.mjs",
+		"build": "bun --cwd=frontend run build",
+		"check": "bun --cwd=frontend run check",
+		"test": "bun --cwd=frontend run test",
+		"test:backend": "uv --directory backend run pytest",
+		"deploy:pages": "npx wrangler pages deploy frontend/build --project-name lyricslide-studio"
+	}
+}
