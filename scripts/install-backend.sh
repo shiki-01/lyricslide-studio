@@ -252,20 +252,20 @@ SETUP_FLAGS=()
 BACKEND_BIN="$VENV_BIN/lyricslide-backend"
 run_backend_setup() {
 	if [[ -x "$BACKEND_BIN" ]]; then
-		"$BACKEND_BIN" setup "$@"
+		"$BACKEND_BIN" setup ${1+"$@"}
 	else
-		"$VENV_BIN/python" -m lyricslide_backend.cli setup "$@"
+		"$VENV_BIN/python" -m lyricslide_backend.cli setup ${1+"$@"}
 	fi
 }
 
 echo
 if [[ ${#MODELS[@]} -eq 0 ]]; then
 	info "モデルの事前取得はスキップします (起動後に setup-models.sh から追加できます)"
-	run_backend_setup --check-only "${SETUP_FLAGS[@]}"
+	run_backend_setup --check-only ${SETUP_FLAGS[@]+"${SETUP_FLAGS[@]}"}
 else
 	for m in "${MODELS[@]}"; do
 		info "モデル '$m' をセットアップします..."
-		run_backend_setup --model "$m" "${SETUP_FLAGS[@]}"
+		run_backend_setup --model "$m" ${SETUP_FLAGS[@]+"${SETUP_FLAGS[@]}"}
 	done
 fi
 ok "セットアップが完了しました"
@@ -296,9 +296,9 @@ set -euo pipefail
 cd "\$(dirname "\$0")"
 VENV_BIN="\$(pwd)/.venv/bin"
 if [[ -x "\$VENV_BIN/lyricslide-backend" ]]; then
-	exec "\$VENV_BIN/lyricslide-backend" setup "\$@"
+	exec "\$VENV_BIN/lyricslide-backend" setup \${1+"\$@"}
 else
-	exec "\$VENV_BIN/python" -m lyricslide_backend.cli setup "\$@"
+	exec "\$VENV_BIN/python" -m lyricslide_backend.cli setup \${1+"\$@"}
 fi
 MODELSEOF
 chmod +x "$INSTALL_DIR/setup-models.sh"
