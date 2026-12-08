@@ -60,6 +60,12 @@ def run_alignment_worker(
 
     language = str(req_data.get("language", "ja"))
     model_name = str(req_data.get("model", "large-v3-turbo"))
+    mode = str(req_data.get("mode", "full"))
+    granularity = str(req_data.get("granularity", "word"))
+    if mode not in ("full", "words-only"):
+        raise ValueError(f"Unsupported align mode: {mode}")
+    if granularity not in ("word", "char"):
+        raise ValueError(f"Unsupported word granularity: {granularity}")
     use_vad = bool(req_data.get("useVad", True))
     end_timestamp_mode = req_data.get("endTimestampMode", "gap")
     gap_threshold_ms = int(req_data.get("gapThresholdMs", 1500))
@@ -89,6 +95,8 @@ def run_alignment_worker(
             use_vad=use_vad,
             end_timestamp_mode=end_timestamp_mode,
             gap_threshold_ms=gap_threshold_ms,
+            mode=mode,  # type: ignore[arg-type]
+            granularity=granularity,  # type: ignore[arg-type]
             progress_callback=on_progress,
             duration_ms=duration_ms,
             has_vocals=has_vocals,

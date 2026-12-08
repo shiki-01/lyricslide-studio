@@ -15,18 +15,32 @@ from lyricslide_backend.aligners.base import (
     ProgressCallback,
 )
 from lyricslide_backend.postprocess import (
+    _clamp_confidence,
+    _extract_word,
+    clamp_words_to_range,
     extract_vad_segments,
+    fallback_even_words,
     normalize_for_lyricslide,
     prepare_lines_for_alignment,
     rebind_aligned_lines,
+    split_words_to_chars,
 )
 from lyricslide_backend.schemas import (
+    AlignedLine,
+    AlignedWord,
     AlignLineInput,
+    AlignMode,
     AlignResult,
     EndTimestampMode,
+    WordGranularity,
 )
 
 ModelLoader = Callable[[str, str], Any]
+AudioLoader = Callable[[Path], Any]
+
+TARGET_SAMPLE_RATE = 16000
+SLICE_PAD_MS = 150
+MIN_SLICE_SAMPLES = 320  # 20ms at 16kHz
 
 
 def _resolve_device(preferred: str = "auto") -> str:
@@ -56,6 +70,25 @@ def _default_model_loader(model_name: str, device: str) -> Any:
     import stable_whisper  # type: ignore[import-not-found]
 
     return stable_whisper.load_model(model_name, device=device)
+
+
+def _default_audio_loader_16k(audio_path: Path) -> Any:
+    """Load an audio file once as a 16kHz mono float32 contiguous NumPy array."""
+    import numpy as np  # type: ignore[import-not-found]
+    import soundfile as sf  # type: ignore[import-not-found]
+
+    data, sr = sf.read(str(audio_path), dtype="float32", always_2d=False)
+    audio = np.asarray(data, dtype=np.float32)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1, dtype=np.float32)
+    if sr != TARGET_SAMPLE_RATE and audio.size > 0:
+        import soxr  # type: ignore[import-not-found]
+
+        audio = np.asarray(
+            soxr.resample(audio, sr, TARGET_SAMPLE_RATE),
+            dtype=np.float32,
+        )
+    return np.ascontiguousarray(audio, dtype=np.float32)
 
 
 def _probe_duration_ms_fallback(audio_path: Path) -> int:
@@ -115,9 +148,11 @@ class StableTsAligner(AlignerEngine):
         *,
         device: str = "auto",
         model_loader: ModelLoader | None = None,
+        audio_loader: AudioLoader | None = None,
     ) -> None:
         self._preferred_device = device
         self._model_loader = model_loader or _default_model_loader
+        self._audio_loader = audio_loader or _default_audio_loader_16k
         self._models: dict[tuple[str, str], Any] = {}
 
     @property
@@ -176,12 +211,29 @@ class StableTsAligner(AlignerEngine):
         use_vad: bool = True,
         end_timestamp_mode: EndTimestampMode = "gap",
         gap_threshold_ms: int = 1500,
+        mode: AlignMode = "full",
+        granularity: WordGranularity = "word",
         progress_callback: ProgressCallback | None = None,
         cancel_event: threading.Event | None = None,
         duration_ms: int = 0,
         has_vocals: bool = False,
         vocals_url: str | None = None,
     ) -> AlignResult:
+        if mode == "words-only":
+            return self.align_words_only(
+                audio_path,
+                lines,
+                language=language,
+                model=model,
+                use_vad=use_vad,
+                granularity=granularity,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+                duration_ms=duration_ms,
+                has_vocals=has_vocals,
+                vocals_url=vocals_url,
+            )
+
         self._check_cancel(cancel_event)
         if not self.is_available():
             raise AlignerUnavailableError("stable-ts (`stable_whisper`) is not installed.")
@@ -248,6 +300,11 @@ class StableTsAligner(AlignerEngine):
             end_timestamp_mode=end_timestamp_mode,
             gap_threshold_ms=gap_threshold_ms,
         )
+        if granularity == "char":
+            normalized_lines = [
+                line.model_copy(update={"words": split_words_to_chars(line.words)})
+                for line in normalized_lines
+            ]
         vad_segments = extract_vad_segments(
             nonspeech_sections,
             raw_segments,
@@ -265,6 +322,198 @@ class StableTsAligner(AlignerEngine):
         return AlignResult(
             lines=normalized_lines,
             vad_segments=vad_segments,
+            has_vocals=has_vocals,
+            vocals_url=vocals_url,
+            engine=self.name,
+            model=model,
+            duration_ms=resolved_duration_ms,
+        )
+
+    def align_words_only(
+        self,
+        audio_path: Path,
+        lines: list[AlignLineInput],
+        *,
+        language: str = "ja",
+        model: str = "large-v3-turbo",
+        use_vad: bool = True,
+        granularity: WordGranularity = "word",
+        progress_callback: ProgressCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        duration_ms: int = 0,
+        has_vocals: bool = False,
+        vocals_url: str | None = None,
+    ) -> AlignResult:
+        """Align word/char timings strictly inside fixed input line intervals.
+
+        Preserves every input line's `timestamp`, `end_timestamp` (including `None` for
+        open-ended lines), and verbatim `text` (including internal newlines).
+        """
+        self._check_cancel(cancel_event)
+        if not self.is_available():
+            raise AlignerUnavailableError("stable-ts (`stable_whisper`) is not installed.")
+        if not lines or not any(line.timestamp is not None for line in lines):
+            raise ValueError(
+                "mode='words-only' requires non-empty lines with at least one timestamp."
+            )
+
+        self._emit(
+            progress_callback,
+            "align_loading",
+            0.05,
+            "Loading 16kHz mono audio for line-locked word alignment...",
+        )
+        raw_audio = self._audio_loader(audio_path)
+        if importlib.util.find_spec("numpy") is not None:
+            import numpy as np  # type: ignore[import-not-found]
+
+            audio_16k = np.asarray(raw_audio, dtype=np.float32)
+            if audio_16k.ndim > 1:
+                audio_16k = audio_16k.mean(axis=1, dtype=np.float32)
+            audio_16k = np.ascontiguousarray(audio_16k, dtype=np.float32)
+        else:
+            audio_16k = raw_audio
+
+        audio_len = len(audio_16k)
+        audio_total_ms = round(audio_len / TARGET_SAMPLE_RATE * 1000) if audio_len > 0 else 0
+        resolved_duration_ms = duration_ms if duration_ms > 0 else audio_total_ms
+
+        self._check_cancel(cancel_event)
+        device = _resolve_device(self._preferred_device)
+        self._emit(
+            progress_callback,
+            "align_loading",
+            0.15,
+            f"Loading Whisper model '{model}' on {device}...",
+        )
+        whisper_model = self._get_or_load_model(model, device)
+        self._check_cancel(cancel_event)
+
+        aligned_lines: list[AlignedLine] = []
+        total_lines = len(lines)
+
+        for i, line in enumerate(lines):
+            self._check_cancel(cancel_event)
+            progress = 0.20 + 0.70 * (i / max(1, total_lines))
+            self._emit(
+                progress_callback,
+                "align_running",
+                progress,
+                f"Aligning words for line {i + 1}/{total_lines}...",
+            )
+
+            line_start_ms = line.timestamp if line.timestamp is not None else 0
+            next_line_ts = lines[i + 1].timestamp if i + 1 < total_lines else None
+
+            if line.end_timestamp is not None and line.end_timestamp > line_start_ms:
+                clip_end_ms = line.end_timestamp
+            elif line.slice_end_timestamp is not None and line.slice_end_timestamp > line_start_ms:
+                clip_end_ms = line.slice_end_timestamp
+            elif next_line_ts is not None and next_line_ts > line_start_ms:
+                clip_end_ms = next_line_ts
+            elif resolved_duration_ms > line_start_ms:
+                clip_end_ms = resolved_duration_ms
+            else:
+                clip_end_ms = line_start_ms + 3000
+
+            clean_parts = [part.strip() for part in line.text.splitlines() if part.strip()]
+            clean_text = " ".join(clean_parts)
+
+            if not clean_text:
+                aligned_lines.append(
+                    AlignedLine(
+                        index=i,
+                        id=line.id,
+                        timestamp=line_start_ms,
+                        end_timestamp=line.end_timestamp,
+                        text=line.text,
+                        confidence=0.0,
+                        words=[],
+                    )
+                )
+                continue
+
+            slice_start_ms = max(0, line_start_ms - SLICE_PAD_MS)
+            slice_end_ms = (
+                min(audio_total_ms, clip_end_ms + SLICE_PAD_MS)
+                if audio_total_ms > 0
+                else clip_end_ms + SLICE_PAD_MS
+            )
+            start_sample = max(0, min(round(slice_start_ms * TARGET_SAMPLE_RATE / 1000), audio_len))
+            end_sample = max(start_sample, min(round(slice_end_ms * TARGET_SAMPLE_RATE / 1000), audio_len))
+            audio_slice = audio_16k[start_sample:end_sample]
+
+            raw_words: list[AlignedWord] = []
+            if len(audio_slice) >= MIN_SLICE_SAMPLES:
+                try:
+                    whisper_result = whisper_model.align(
+                        audio_slice,
+                        clean_text,
+                        language=language,
+                        original_split=True,
+                        vad=use_vad,
+                    )
+                    raw_segments, _nonspeech = _serialize_whisper_result(whisper_result)
+                    for seg in raw_segments:
+                        for w_dict in seg.get("words") or []:
+                            if not isinstance(w_dict, dict):
+                                continue
+                            w = _extract_word(w_dict)
+                            raw_words.append(
+                                AlignedWord(
+                                    text=w.text,
+                                    start_ms=w.start_ms + slice_start_ms,
+                                    end_ms=w.end_ms + slice_start_ms,
+                                    confidence=w.confidence,
+                                )
+                            )
+                except AlignerCancelledError:
+                    raise
+                except Exception:
+                    raw_words = []
+
+            if raw_words:
+                clamped_words = clamp_words_to_range(raw_words, line_start_ms, clip_end_ms)
+                if granularity == "char":
+                    clamped_words = split_words_to_chars(clamped_words)
+            else:
+                clamped_words = []
+
+            if not clamped_words:
+                clamped_words = fallback_even_words(
+                    line.text,
+                    line_start_ms,
+                    clip_end_ms,
+                    granularity,
+                )
+                confidence = 0.0
+            else:
+                confidence = _clamp_confidence(
+                    sum(w.confidence for w in clamped_words) / len(clamped_words)
+                )
+
+            aligned_lines.append(
+                AlignedLine(
+                    index=i,
+                    id=line.id,
+                    timestamp=line_start_ms,
+                    end_timestamp=line.end_timestamp,
+                    text=line.text,
+                    confidence=confidence,
+                    words=clamped_words,
+                )
+            )
+
+        self._emit(
+            progress_callback,
+            "postprocessing",
+            0.98,
+            f"Finalized {len(aligned_lines)} line-locked aligned lines.",
+        )
+
+        return AlignResult(
+            lines=aligned_lines,
+            vad_segments=[],
             has_vocals=has_vocals,
             vocals_url=vocals_url,
             engine=self.name,

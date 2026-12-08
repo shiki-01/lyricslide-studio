@@ -6,6 +6,21 @@ describe('extractVideoId', () => {
 		expect(extractVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
 	});
 
+	it('extracts from YouTube Music URLs (including share/list params and mobile)', () => {
+		expect(extractVideoId('https://music.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+		expect(
+			extractVideoId('https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMdQw4w9WgXcQ&si=abc123')
+		).toBe('dQw4w9WgXcQ');
+		expect(extractVideoId('music.youtube.com/watch?v=dQw4w9WgXcQ&feature=share')).toBe(
+			'dQw4w9WgXcQ'
+		);
+		expect(extractVideoId('https://m.music.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+	});
+
+	it('extracts from youtube-nocookie.com embed URLs', () => {
+		expect(extractVideoId('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+	});
+
 	it('extracts from youtu.be short links', () => {
 		expect(extractVideoId('https://youtu.be/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
 	});

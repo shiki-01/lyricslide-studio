@@ -40,6 +40,8 @@
 		alignedLines: AlignedLine[];
 		meta?: AlignDiffMeta;
 		defaultIncludeWords?: boolean;
+		/** When true, opens with "行の時刻は固定し、単語タイミングのみ反映" pre-checked. */
+		defaultWordsOnly?: boolean;
 		lowConfidenceThreshold?: number;
 		/** False when the project's line count changed since the job was submitted — disables id-less index-fallback matching. */
 		allowIndexFallback?: boolean;
@@ -57,6 +59,7 @@
 		alignedLines,
 		meta,
 		defaultIncludeWords = true,
+		defaultWordsOnly = false,
 		lowConfidenceThreshold = DEFAULT_LOW_CONFIDENCE_THRESHOLD,
 		allowIndexFallback = true,
 		onApply,
@@ -66,13 +69,22 @@
 
 	let diffRows = $state<DiffRow[]>([]);
 	let includeWords = $state(true);
+	let wordsOnly = $state(false);
 	let onlyLowConfidence = $state(false);
 
 	$effect(() => {
 		if (!open) return;
 		diffRows = buildAlignDiffRows(existingLines, alignedLines, lowConfidenceThreshold, { allowIndexFallback });
-		includeWords = defaultIncludeWords;
+		wordsOnly = defaultWordsOnly;
+		includeWords = defaultWordsOnly ? true : defaultIncludeWords;
 		onlyLowConfidence = false;
+	});
+
+	// Words-only pins line timing, so "単語タイムスタンプも反映" is forced ON and locked while it's active.
+	$effect(() => {
+		if (wordsOnly) {
+			includeWords = true;
+		}
 	});
 
 	const checkedCount = $derived(diffRows.filter((row) => row.checked).length);
@@ -115,8 +127,14 @@
 
 	function handleApply(): void {
 		if (checkedCount === 0) return;
-		const merged = applyAlignMerge(existingLines, diffRows, { includeWords });
-		const label = `AIアライメント適用 (${checkedCount}行)`;
+		const effectiveIncludeWords = wordsOnly ? true : includeWords;
+		const merged = applyAlignMerge(existingLines, diffRows, {
+			includeWords: effectiveIncludeWords,
+			wordsOnly
+		});
+		const label = wordsOnly
+			? `AI 単語タイミング適用（行固定） (${checkedCount}行)`
+			: `AIアライメント適用 (${checkedCount}行)`;
 
 		if (projectStore.project) {
 			projectStore.replaceLines(merged, label);
@@ -127,7 +145,7 @@
 			});
 		}
 
-		onApply?.(merged, { appliedCount: checkedCount, includeWords });
+		onApply?.(merged, { appliedCount: checkedCount, includeWords: effectiveIncludeWords });
 		onClose();
 	}
 
@@ -269,17 +287,36 @@
 					</button>
 				</div>
 
-				<label
-					class="inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200 select-none"
-				>
-					<input
-						type="checkbox"
-						class="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-emerald-400"
-						bind:checked={includeWords}
-					/>
-					<span>単語タイムスタンプも反映</span>
-					<span class="font-mono text-[10px] text-slate-400">({linesWithWordsCount}行)</span>
-				</label>
+				<div class="flex flex-wrap items-center gap-1.5">
+					<label
+						class="inline-flex cursor-pointer items-center gap-2 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-xs text-cyan-100 select-none"
+					>
+						<input
+							type="checkbox"
+							class="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-cyan-400"
+							bind:checked={wordsOnly}
+						/>
+						<span>行の時刻は固定し、単語タイミングのみ反映</span>
+					</label>
+
+					<label
+						class="inline-flex items-center gap-2 rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs select-none {wordsOnly
+							? 'cursor-not-allowed text-slate-500'
+							: 'cursor-pointer text-slate-200'}"
+					>
+						<input
+							type="checkbox"
+							disabled={wordsOnly}
+							class="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-emerald-400 disabled:opacity-60"
+							checked={includeWords}
+							onchange={(e) => {
+								includeWords = (e.currentTarget as HTMLInputElement).checked;
+							}}
+						/>
+						<span>単語タイムスタンプも反映{wordsOnly ? '（固定ON）' : ''}</span>
+						<span class="font-mono text-[10px] text-slate-400">({linesWithWordsCount}行)</span>
+					</label>
+				</div>
 			</div>
 
 			<!-- Summary strip -->
@@ -336,8 +373,8 @@
 								<th class="px-3 py-2">歌詞テキスト</th>
 								<th class="w-36 px-2 py-2 font-mono">既存時刻</th>
 								<th class="w-6 px-1 py-2 text-center"></th>
-								<th class="w-36 px-2 py-2 font-mono">AI 提案時刻</th>
-								<th class="w-24 px-2 py-2 text-right font-mono">差分</th>
+								<th class="w-36 px-2 py-2 font-mono">{wordsOnly ? '行時刻' : 'AI 提案時刻'}</th>
+								<th class="w-24 px-2 py-2 text-right font-mono">{wordsOnly ? '単語/文字数' : '差分'}</th>
 								<th class="w-20 px-2 py-2 text-right">信頼度</th>
 								<th class="w-16 px-3 py-2 text-right">単語数</th>
 							</tr>
@@ -374,6 +411,14 @@
 												>
 													新規
 												</span>
+												{#if wordsOnly}
+													<span
+														class="shrink-0 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.2 text-[10px] text-slate-400"
+														title="行固定モードでは既存行がない新規行は適用されません"
+													>
+														行固定のため対象外
+													</span>
+												{/if}
 											{/if}
 											{#if row.existing?.formatProps?.speaker}
 												<span
@@ -404,29 +449,43 @@
 										<ArrowRight class="mx-auto h-3 w-3" />
 									</td>
 									<td class="px-2 py-2 font-mono text-[11px] text-emerald-300">
-										<div>{formatMsToTimestamp(row.proposed.timestamp)}</div>
-										{#if row.proposed.endTimestamp !== null}
-											<div class="text-[10px] text-emerald-400/70">
-												– {formatMsToTimestamp(row.proposed.endTimestamp)}
-											</div>
+										{#if wordsOnly}
+											<span class="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300">
+												行時刻固定（変更なし）
+											</span>
+										{:else}
+											<div>{formatMsToTimestamp(row.proposed.timestamp)}</div>
+											{#if row.proposed.endTimestamp !== null}
+												<div class="text-[10px] text-emerald-400/70">
+													– {formatMsToTimestamp(row.proposed.endTimestamp)}
+												</div>
+											{/if}
 										{/if}
 									</td>
 									<td class="px-2 py-2 text-right font-mono text-[11px]">
-										<div
-											class={row.deltaStartMs === null
-												? 'text-cyan-300'
-												: Math.abs(row.deltaStartMs) <= 80
-													? 'text-emerald-300'
-													: Math.abs(row.deltaStartMs) <= 400
-														? 'text-sky-300'
-														: 'text-amber-300'}
-										>
-											{formatDeltaMs(row.deltaStartMs)}
-										</div>
-										{#if row.deltaEndMs !== null}
-											<div class="text-[10px] text-slate-500">
-												終 {formatDeltaMs(row.deltaEndMs)}
+										{#if wordsOnly}
+											<span
+												class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200"
+											>
+												{row.proposed.words.length}単語/文字
+											</span>
+										{:else}
+											<div
+												class={row.deltaStartMs === null
+													? 'text-cyan-300'
+													: Math.abs(row.deltaStartMs) <= 80
+														? 'text-emerald-300'
+														: Math.abs(row.deltaStartMs) <= 400
+															? 'text-sky-300'
+															: 'text-amber-300'}
+											>
+												{formatDeltaMs(row.deltaStartMs)}
 											</div>
+											{#if row.deltaEndMs !== null}
+												<div class="text-[10px] text-slate-500">
+													終 {formatDeltaMs(row.deltaEndMs)}
+												</div>
+											{/if}
 										{/if}
 									</td>
 									<td class="px-2 py-2 text-right">

@@ -266,6 +266,145 @@ describe('applyAlignMerge', () => {
 		expect(withoutWords[0].formatProps?.speaker).toBe('Lead');
 	});
 
+	it('wordsOnly: keeps timestamp/endTimestamp byte-for-byte (including open-ended undefined) and only refreshes words + confidence', () => {
+		const existing: StudioLyricsLine[] = [
+			makeExisting({
+				id: 'fixed-1',
+				timestamp: 1234,
+				endTimestamp: 5678,
+				text: 'Fixed line',
+				confidence: 0.3,
+				formatProps: { speaker: 'Lead', align: 'left' }
+			}),
+			makeExisting({
+				id: 'fixed-2',
+				timestamp: 9000,
+				// Open-ended: no endTimestamp at all.
+				text: 'Open ended line',
+				formatProps: { isBackground: true }
+			})
+		];
+		const aligned: AlignedLine[] = [
+			makeAligned({
+				index: 0,
+				id: 'fixed-1',
+				timestamp: 1300, // Would move the line if timing were applied — must be ignored.
+				endTimestamp: 5900,
+				text: 'Fixed line',
+				confidence: 0.97,
+				words: [
+					{ text: 'Fixed', startMs: 1300, endMs: 1600, confidence: 0.95 },
+					{ text: 'line', startMs: 1650, endMs: 5900, confidence: 0.98 }
+				]
+			}),
+			makeAligned({
+				index: 1,
+				id: 'fixed-2',
+				timestamp: 9500,
+				endTimestamp: 11000,
+				text: 'Open ended line',
+				confidence: 0.88,
+				words: [{ text: 'Open', startMs: 9500, endMs: 11000, confidence: 0.88 }]
+			})
+		];
+
+		const rows = buildAlignDiffRows(existing, aligned);
+		const merged = applyAlignMerge(existing, rows, { includeWords: true, wordsOnly: true });
+
+		expect(merged).toHaveLength(2);
+		expect(merged[0].timestamp).toBe(1234);
+		expect(merged[0].endTimestamp).toBe(5678);
+		expect(merged[0].confidence).toBe(0.97);
+		expect(merged[0].formatProps?.speaker).toBe('Lead');
+		expect(merged[0].formatProps?.align).toBe('left');
+		expect(merged[0].formatProps?.words).toEqual([
+			{ text: 'Fixed', startMs: 1300, endMs: 1600, confidence: 0.95 },
+			{ text: 'line', startMs: 1650, endMs: 5900, confidence: 0.98 }
+		]);
+
+		expect(merged[1].timestamp).toBe(9000);
+		expect(merged[1].endTimestamp).toBeUndefined();
+		expect(merged[1].confidence).toBe(0.88);
+		expect(merged[1].formatProps?.isBackground).toBe(true);
+	});
+
+	it('wordsOnly: a partial selection (2 of 10 rows) leaves the other 8 existing lines completely untouched', () => {
+		const existing: StudioLyricsLine[] = Array.from({ length: 10 }, (_, i) =>
+			makeExisting({
+				id: `line-${i}`,
+				timestamp: 1000 * (i + 1),
+				endTimestamp: i % 2 === 0 ? 1000 * (i + 1) + 500 : undefined,
+				text: `Line ${i}`,
+				confidence: 0.6,
+				formatProps: { speaker: i % 2 === 0 ? 'A' : 'B' }
+			})
+		);
+
+		// Only submit/align 2 of the 10 lines (e.g. a selected-rows-only run).
+		const aligned: AlignedLine[] = [
+			makeAligned({
+				index: 2,
+				id: 'line-2',
+				timestamp: 2999,
+				endTimestamp: 3600,
+				text: 'Line 2',
+				confidence: 0.99,
+				words: [{ text: 'Line', startMs: 2999, endMs: 3600, confidence: 0.99 }]
+			}),
+			makeAligned({
+				index: 7,
+				id: 'line-7',
+				timestamp: 8001,
+				endTimestamp: null,
+				text: 'Line 7',
+				confidence: 0.91,
+				words: [{ text: 'Line', startMs: 8001, endMs: 8500, confidence: 0.91 }]
+			})
+		];
+
+		const rows = buildAlignDiffRows(existing, aligned, DEFAULT_LOW_CONFIDENCE_THRESHOLD, {
+			allowIndexFallback: false
+		});
+		const merged = applyAlignMerge(existing, rows, { includeWords: true, wordsOnly: true });
+
+		expect(merged).toHaveLength(10);
+		for (let i = 0; i < 10; i++) {
+			const original = existing[i];
+			const result = merged.find((l) => l.id === original.id);
+			expect(result).toBeDefined();
+			if (i === 2 || i === 7) {
+				expect(result?.timestamp).toBe(original.timestamp);
+				expect(result?.endTimestamp).toBe(original.endTimestamp);
+				expect(result?.confidence).not.toBe(original.confidence);
+				expect(result?.formatProps?.words).toHaveLength(1);
+			} else {
+				expect(result?.timestamp).toBe(original.timestamp);
+				expect(result?.endTimestamp).toBe(original.endTimestamp);
+				expect(result?.text).toBe(original.text);
+				expect(result?.confidence).toBe(original.confidence);
+				expect(result?.formatProps).toEqual(original.formatProps);
+			}
+			// speaker / align / isBackground are always preserved regardless of selection.
+			expect(result?.formatProps?.speaker).toBe(original.formatProps?.speaker);
+		}
+	});
+
+	it('wordsOnly: a new/unmatched proposed row (no existing line) is skipped, not appended', () => {
+		const existing: StudioLyricsLine[] = [
+			makeExisting({ id: 'e1', timestamp: 1000, endTimestamp: 2000, text: 'Existing' })
+		];
+		const aligned: AlignedLine[] = [
+			makeAligned({ index: 0, id: 'e1', timestamp: 1000, endTimestamp: 2000, text: 'Existing' }),
+			makeAligned({ index: 1, id: null, timestamp: 5000, endTimestamp: 6000, text: 'Brand new' })
+		];
+
+		const rows = buildAlignDiffRows(existing, aligned);
+		const merged = applyAlignMerge(existing, rows, { includeWords: true, wordsOnly: true });
+
+		expect(merged).toHaveLength(1);
+		expect(merged[0].id).toBe('e1');
+	});
+
 	it('skips unchecked new lines and enforces ascending sort + 1ms unique timestamp guard', () => {
 		const existing: StudioLyricsLine[] = [
 			makeExisting({ id: 'e1', timestamp: 5000, text: 'Existing at 5s' })

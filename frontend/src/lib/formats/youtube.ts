@@ -24,7 +24,11 @@ export function extractVideoId(input: string): string | null {
 		return id && VIDEO_ID_RE.test(id) ? id : null;
 	}
 
-	if (host === 'youtube.com' || host === 'music.youtube.com') {
+	if (
+		host === 'youtube.com' ||
+		host === 'music.youtube.com' ||
+		host === 'youtube-nocookie.com'
+	) {
 		const v = url.searchParams.get('v');
 		if (v && VIDEO_ID_RE.test(v)) return v;
 

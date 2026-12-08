@@ -9,8 +9,10 @@ from pathlib import Path
 
 from lyricslide_backend.schemas import (
     AlignLineInput,
+    AlignMode,
     AlignResult,
     EndTimestampMode,
+    WordGranularity,
 )
 
 ProgressCallback = Callable[[str, float, str], None]
@@ -47,6 +49,8 @@ class AlignerEngine(ABC):
         use_vad: bool = True,
         end_timestamp_mode: EndTimestampMode = "gap",
         gap_threshold_ms: int = 1500,
+        mode: AlignMode = "full",
+        granularity: WordGranularity = "word",
         progress_callback: ProgressCallback | None = None,
         cancel_event: threading.Event | None = None,
     ) -> AlignResult:

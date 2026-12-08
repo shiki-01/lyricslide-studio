@@ -33,6 +33,14 @@ export interface DiffRow {
 
 export interface ApplyAlignMergeOptions {
 	includeWords: boolean;
+	/**
+	 * When true, checked existing rows keep their `timestamp` / `endTimestamp` exactly as-is
+	 * (line timing stays pinned) and only `formatProps.words` + `confidence` are updated from
+	 * the proposed row. Rows with no matching existing line (`existing === undefined`) are
+	 * skipped rather than appended, since there is no fixed line to anchor word timings to.
+	 * Defaults to `false`.
+	 */
+	wordsOnly?: boolean;
 }
 
 /**
@@ -280,6 +288,7 @@ export function applyAlignMerge(
 	diffRows: readonly DiffRow[],
 	opts: ApplyAlignMergeOptions
 ): StudioLyricsLine[] {
+	const wordsOnly = opts.wordsOnly ?? false;
 	const checkedByExistingId = new Map<string, DiffRow>();
 	const newLinesToAppend: StudioLyricsLine[] = [];
 
@@ -290,7 +299,9 @@ export function applyAlignMerge(
 
 		if (row.existing) {
 			checkedByExistingId.set(row.existing.id, row);
-		} else {
+		} else if (!wordsOnly) {
+			// In wordsOnly mode there is no existing line to pin the word timings to, so
+			// rows without a match are skipped instead of being appended as new lines.
 			const timestamp = Math.max(0, Math.round(row.proposed.timestamp));
 			const newLine: StudioLyricsLine = {
 				id: row.id ?? row.proposed.id ?? createLineId(),
@@ -309,10 +320,27 @@ export function applyAlignMerge(
 		}
 	}
 
+	// Every existing line is visited here regardless of whether it has a checked diff row,
+	// so lines outside the submitted/selected set (or simply left unchecked) always fall
+	// through to `cloneLine(existing)` below and are returned completely untouched.
 	const mergedExisting = existingLines.map((existing) => {
 		const row = checkedByExistingId.get(existing.id);
 		if (!row) {
 			return cloneLine(existing);
+		}
+
+		if (wordsOnly) {
+			// Line timing is pinned: keep timestamp/endTimestamp exactly as they were (including
+			// an open-ended `undefined` endTimestamp) and only refresh words + confidence.
+			const updated = cloneLine(existing);
+			updated.confidence = row.proposed.confidence;
+			const formatProps = mergeFormatProps(existing.formatProps, row.proposed, true);
+			if (formatProps) {
+				updated.formatProps = formatProps;
+			} else {
+				delete updated.formatProps;
+			}
+			return updated;
 		}
 
 		const timestamp = Math.max(0, Math.round(row.proposed.timestamp));

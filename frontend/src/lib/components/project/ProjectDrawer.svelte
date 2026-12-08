@@ -243,7 +243,7 @@
 					/>
 					<input
 						bind:value={newVideoUrl}
-						placeholder="YouTube URL または videoId（任意）"
+						placeholder="YouTube / YouTube Music URL または videoId（任意）"
 						class="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-500"
 					/>
 					{#if newVideoUrl && extractVideoId(newVideoUrl)}
@@ -290,7 +290,7 @@
 								/>
 								<input
 									bind:value={editVideoUrl}
-									placeholder="YouTube URL または videoId"
+									placeholder="YouTube / YouTube Music URL または videoId"
 									class="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
 								/>
 								{#if editVideoUrl && extractVideoId(editVideoUrl)}

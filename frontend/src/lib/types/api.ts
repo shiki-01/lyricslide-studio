@@ -7,6 +7,8 @@ export type DeviceType = 'cuda' | 'mps' | 'cpu';
 export type EngineType = 'stable-ts' | 'ctc-forced-aligner';
 export type EndTimestampMode = 'always' | 'gap' | 'never';
 export type JobEventType = 'queued' | 'stage' | 'progress' | 'completed' | 'cancelled' | 'error';
+export type AlignMode = 'full' | 'words-only';
+export type WordGranularity = 'word' | 'char';
 
 export interface HealthResponse {
 	status: 'ok';
@@ -31,6 +33,9 @@ export interface AudioUploadResponse {
 export interface AlignLineInput {
 	id?: string | null;
 	text: string;
+	timestamp?: number | null;
+	endTimestamp?: number | null;
+	sliceEndTimestamp?: number | null;
 }
 
 export interface AlignRequest {
@@ -40,6 +45,8 @@ export interface AlignRequest {
 	language?: string;
 	model?: string;
 	engine?: EngineType;
+	mode?: AlignMode;
+	granularity?: WordGranularity;
 	useDemucs?: boolean;
 	useVad?: boolean;
 	endTimestampMode?: EndTimestampMode;

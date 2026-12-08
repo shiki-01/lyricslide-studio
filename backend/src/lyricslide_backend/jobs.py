@@ -158,7 +158,17 @@ class JobManager:
         )
 
     async def submit_job(self, request: AlignRequest) -> JobState:
-        """Validate audio existence, enqueue a new alignment job, and emit initial queued event."""
+        """Validate request and audio existence, enqueue a new alignment job, and emit initial queued event."""
+        if request.mode == "words-only":
+            if not request.lines:
+                raise ValueError(
+                    "mode='words-only' requires non-empty 'lines' with timestamps."
+                )
+            if not any(line.timestamp is not None for line in request.lines):
+                raise ValueError(
+                    "mode='words-only' requires at least one line with a 'timestamp'."
+                )
+
         # Verify audio exists immediately before queueing
         self.audio_store.get_record(request.audio_id)
 
@@ -542,6 +552,8 @@ class JobManager:
                 "language": req.language,
                 "model": req.model,
                 "engine": req.engine,
+                "mode": req.mode,
+                "granularity": req.granularity,
                 "useVad": req.use_vad,
                 "endTimestampMode": req.end_timestamp_mode,
                 "gapThresholdMs": req.gap_threshold_ms,

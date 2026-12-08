@@ -261,6 +261,8 @@ def create_app(
             )
         try:
             job = await resolved_job_manager.submit_job(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except AudioNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return AlignJobCreateResponse(job_id=job.job_id, status=job.status)

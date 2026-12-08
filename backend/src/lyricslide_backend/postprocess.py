@@ -11,6 +11,7 @@ from lyricslide_backend.schemas import (
     AlignLineInput,
     EndTimestampMode,
     VadSegment,
+    WordGranularity,
 )
 
 
@@ -558,3 +559,160 @@ def extract_vad_segments(
             merged.append((s, e))
 
     return [VadSegment(start_ms=s, end_ms=e) for s, e in merged]
+
+
+def split_words_to_chars(words: list[AlignedWord]) -> list[AlignedWord]:
+    """Split word-level timings into 1-character timings while preserving exact text and bounds.
+
+    - Whitespace-only words are preserved as a single token.
+    - Internal/leading/trailing whitespace characters inside multi-char words are emitted
+      as 0ms boundary tokens so non-whitespace characters evenly share `[w.start_ms, w.end_ms]`.
+    - Concatenating `.text` across all output tokens matches the concatenation of input words.
+    - Every token satisfies `start_ms >= prev.start_ms` and `start_ms <= end_ms`.
+    - Rounding remainder is absorbed so the final character of each word ends at `w.end_ms`.
+    """
+    if not words:
+        return []
+
+    result: list[AlignedWord] = []
+    prev_start = 0
+
+    for word in words:
+        text = word.text
+        if not text:
+            continue
+
+        conf = _clamp_confidence(word.confidence)
+        w_start = max(prev_start, max(0, int(word.start_ms)))
+        w_end = max(w_start, max(0, int(word.end_ms)))
+
+        weights = [0 if ch.isspace() else 1 for ch in text]
+        total_weight = sum(weights)
+
+        if total_weight == 0:
+            # Whitespace-only word: keep as a single token
+            result.append(
+                AlignedWord(
+                    text=text,
+                    start_ms=w_start,
+                    end_ms=w_end,
+                    confidence=conf,
+                )
+            )
+            prev_start = w_start
+            continue
+
+        span = w_end - w_start
+        n_chars = len(text)
+        cum_weight = 0
+
+        for idx, (ch, weight) in enumerate(zip(text, weights)):
+            raw_start = w_start + round(span * (cum_weight / total_weight))
+            cum_weight += weight
+            if idx == n_chars - 1:
+                raw_end = w_end
+            else:
+                raw_end = w_start + round(span * (cum_weight / total_weight))
+
+            c_start = max(prev_start, min(raw_start, w_end))
+            c_end = w_end if idx == n_chars - 1 else max(c_start, min(raw_end, w_end))
+
+            result.append(
+                AlignedWord(
+                    text=ch,
+                    start_ms=c_start,
+                    end_ms=c_end,
+                    confidence=conf,
+                )
+            )
+            prev_start = c_start
+
+    return result
+
+
+def clamp_words_to_range(
+    words: list[AlignedWord],
+    start_ms: int,
+    end_ms: int,
+) -> list[AlignedWord]:
+    """Strictly clamp word timings into `[start_ms, end_ms]` with monotonic non-decreasing starts."""
+    if not words:
+        return []
+
+    lo = max(0, int(start_ms))
+    hi = max(lo, int(end_ms))
+
+    clamped: list[AlignedWord] = []
+    prev_start = lo
+
+    for word in words:
+        w_start = max(lo, min(hi, int(word.start_ms)))
+        if w_start < prev_start:
+            w_start = prev_start
+        w_end = max(w_start, min(hi, int(word.end_ms)))
+        clamped.append(
+            AlignedWord(
+                text=word.text,
+                start_ms=w_start,
+                end_ms=w_end,
+                confidence=_clamp_confidence(word.confidence),
+            )
+        )
+        prev_start = w_start
+
+    return clamped
+
+
+def fallback_even_words(
+    text: str,
+    start_ms: int,
+    end_ms: int,
+    granularity: WordGranularity,
+) -> list[AlignedWord]:
+    """Defensive evenly-distributed fallback words (`confidence=0.0`) when alignment yields nothing."""
+    parts = [part.strip() for part in text.splitlines() if part.strip()]
+    clean_text = " ".join(parts)
+    if not clean_text:
+        return []
+
+    lo = max(0, int(start_ms))
+    hi = max(lo, int(end_ms))
+
+    if granularity == "char":
+        return split_words_to_chars(
+            [AlignedWord(text=clean_text, start_ms=lo, end_ms=hi, confidence=0.0)]
+        )
+
+    raw_tokens = [tok for tok in clean_text.split(" ") if tok]
+    tokens = [tok if idx == 0 else f" {tok}" for idx, tok in enumerate(raw_tokens)]
+    if not tokens:
+        return []
+
+    weights = [max(1, len(tok.strip())) for tok in tokens]
+    total_weight = sum(weights)
+    span = hi - lo
+
+    result: list[AlignedWord] = []
+    cum_weight = 0
+    prev_start = lo
+    n_tokens = len(tokens)
+
+    for idx, (tok, weight) in enumerate(zip(tokens, weights)):
+        raw_start = lo + round(span * (cum_weight / total_weight))
+        cum_weight += weight
+        raw_end = hi if idx == n_tokens - 1 else lo + round(span * (cum_weight / total_weight))
+
+        t_start = max(prev_start, min(raw_start, hi))
+        t_end = hi if idx == n_tokens - 1 else max(t_start, min(raw_end, hi))
+
+        result.append(
+            AlignedWord(
+                text=tok,
+                start_ms=t_start,
+                end_ms=t_end,
+                confidence=0.0,
+            )
+        )
+        prev_start = t_start
+
+    return result

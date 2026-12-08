@@ -10,6 +10,8 @@ from pydantic.alias_generators import to_camel
 DeviceType = Literal["cuda", "mps", "cpu"]
 EngineType = Literal["stable-ts", "ctc-forced-aligner"]
 EndTimestampMode = Literal["always", "gap", "never"]
+AlignMode = Literal["full", "words-only"]
+WordGranularity = Literal["word", "char"]
 JobEventType = Literal[
     "queued",
     "stage",
@@ -52,6 +54,9 @@ class AudioUploadResponse(CamelModel):
 class AlignLineInput(CamelModel):
     id: str | None = None
     text: str
+    timestamp: int | None = Field(default=None, ge=0)
+    end_timestamp: int | None = Field(default=None, ge=0)
+    slice_end_timestamp: int | None = Field(default=None, ge=0)
 
 
 class AlignRequest(CamelModel):
@@ -61,6 +66,8 @@ class AlignRequest(CamelModel):
     language: str = "ja"
     model: str = "large-v3-turbo"
     engine: EngineType = "stable-ts"
+    mode: AlignMode = "full"
+    granularity: WordGranularity = "word"
     use_demucs: bool = True
     use_vad: bool = True
     end_timestamp_mode: EndTimestampMode = "gap"

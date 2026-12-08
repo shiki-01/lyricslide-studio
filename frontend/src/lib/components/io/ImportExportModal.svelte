@@ -494,7 +494,7 @@
 									<div class="flex gap-1.5">
 										<input
 											bind:value={videoIdInput}
-											placeholder="YouTube URL または videoId"
+											placeholder="YouTube / YouTube Music URL または videoId"
 											class="flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 placeholder:text-slate-500"
 										/>
 										<button

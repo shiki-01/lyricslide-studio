@@ -200,7 +200,7 @@
 				}}
 				onchange={commitVideoUrl}
 				onkeydown={handleTextFieldKeydown}
-				placeholder="YouTube URL / videoId"
+				placeholder="YouTube / Music URL / videoId"
 				class={`min-w-[8rem] flex-1 ${fieldClass}`}
 			/>
 		</div>
@@ -280,7 +280,7 @@
 						commitVideoUrl();
 					}}
 					onkeydown={handleTextFieldKeydown}
-					placeholder="YouTube URL / videoId"
+					placeholder="YouTube / Music URL / videoId"
 					class={`w-full ${fieldClass} py-2 text-sm`}
 				/>
 			</div>

@@ -30,12 +30,15 @@
 	import { projectStore } from '$lib/stores/projectStore.svelte';
 	import { settingsStore } from '$lib/stores/settingsStore.svelte';
 	import type {
+		AlignLineInput,
+		AlignMode,
 		AlignRequest,
 		AlignResult,
 		EndTimestampMode,
 		EngineType,
 		HealthResponse,
-		JobEvent
+		JobEvent,
+		WordGranularity
 	} from '$lib/types/api';
 	import AlignDiffModal, { type AlignDiffMeta } from './AlignDiffModal.svelte';
 
@@ -166,6 +169,9 @@
 	let selectedInstallOs = $state<InstallOs>('linux');
 
 	// --- Alignment form options ---
+	let alignMode = $state<AlignMode>('full');
+	let wordsOnlyScope = $state<'all' | 'selected'>('selected');
+	let granularity = $state<WordGranularity>('word');
 	let lyricsSource = $state<LyricsSourceMode>('project');
 	let pastedLyrics = $state('');
 	let languageChoice = $state('ja');
@@ -237,11 +243,18 @@
 	);
 	const isSelectedEngineAvailable = $derived(availableEngines.includes(engine));
 	const osGuide = $derived(OS_INSTALL_GUIDES[selectedInstallOs]);
+	const selectedLineCount = $derived(projectStore.selectedLineIds.size);
+	const hasExistingLines = $derived(projectLineCount > 0);
+	const wordsOnlyTargetCount = $derived(
+		wordsOnlyScope === 'selected' ? selectedLineCount : projectLineCount
+	);
 	const canSubmit = $derived(
 		health !== null &&
 			hasReadyAudio &&
 			isSelectedEngineAvailable &&
-			(lyricsSource === 'paste' || projectLineCount > 0)
+			(alignMode === 'words-only'
+				? wordsOnlyTargetCount > 0
+				: lyricsSource === 'paste' || projectLineCount > 0)
 	);
 
 	function stopJobResources(): void {
@@ -356,6 +369,9 @@
 			backendUrlInput = settingsStore.backendUrl;
 			selectedInstallOs = detectInstallOs();
 			lyricsSource = projectStore.lines.length > 0 ? 'project' : 'paste';
+			alignMode = 'full';
+			granularity = 'word';
+			wordsOnlyScope = projectStore.selectedLineIds.size > 0 ? 'selected' : 'all';
 			runError = null;
 			activeJobId = null;
 			completedResult = null;
@@ -591,13 +607,37 @@
 				language: effectiveLanguage,
 				model,
 				engine,
+				mode: alignMode,
+				granularity,
 				useDemucs: demucsAvailable ? useDemucs : false,
 				useVad,
 				endTimestampMode,
 				gapThresholdMs: Math.max(0, Math.round(Number(gapThresholdMs) || 0))
 			};
 
-			if (lyricsSource === 'project') {
+			if (alignMode === 'words-only') {
+				// Line timing stays fixed server-side; `sliceEndTimestamp` tells the backend
+				// exactly where to stop listening for this line's words, falling back to the
+				// next project line's start (or the track duration for the very last line) so
+				// that an open-ended selected line is still sliced correctly.
+				const allLines = projectStore.lines;
+				const targetIds =
+					wordsOnlyScope === 'selected' ? projectStore.selectedLineIds : null;
+				const durationFallback =
+					playbackStore.durationMs > 0 ? Math.round(playbackStore.durationMs) : null;
+				req.lines = allLines.reduce<AlignLineInput[]>((acc, line, idx) => {
+					if (targetIds && !targetIds.has(line.id)) return acc;
+					const nextLine = allLines[idx + 1];
+					acc.push({
+						id: line.id,
+						text: line.text,
+						timestamp: line.timestamp,
+						endTimestamp: line.endTimestamp ?? null,
+						sliceEndTimestamp: line.endTimestamp ?? nextLine?.timestamp ?? durationFallback
+					});
+					return acc;
+				}, []);
+			} else if (lyricsSource === 'project') {
 				req.lines = projectStore.lines.map((line) => ({
 					id: line.id,
 					text: line.text
@@ -687,6 +727,7 @@
 		alignedLines={completedResult.lines}
 		meta={diffMeta}
 		defaultIncludeWords={includeWords}
+		defaultWordsOnly={alignMode === 'words-only'}
 		allowIndexFallback={diffAllowIndexFallback}
 		onBack={() => {
 			step = 'setup';
@@ -1024,6 +1065,97 @@
 						</button>
 					</div>
 
+					<!-- Generation mode: full (lines + words) vs words-only (line timing pinned) -->
+					<section class="space-y-2">
+						<div class="text-xs font-semibold text-slate-200">生成モード</div>
+						<div class="grid gap-2 sm:grid-cols-2">
+							<label
+								class="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition {alignMode ===
+								'full'
+									? 'border-emerald-400/60 bg-emerald-500/10'
+									: 'border-slate-800 bg-slate-950/50 hover:border-slate-700'}"
+							>
+								<input
+									type="radio"
+									name="align-mode"
+									value="full"
+									bind:group={alignMode}
+									class="mt-0.5 accent-emerald-400"
+								/>
+								<div class="text-xs">
+									<div class="font-medium text-slate-100">全体生成（行＋単語）</div>
+									<div class="mt-0.5 text-[11px] text-slate-400">
+										歌詞テキストから行のタイミングと単語タイミングを自動生成します
+									</div>
+								</div>
+							</label>
+
+							<label
+								class="flex items-start gap-2.5 rounded-lg border p-3 transition {!hasExistingLines
+									? 'cursor-not-allowed border-slate-800 bg-slate-950/30 opacity-50'
+									: alignMode === 'words-only'
+										? 'cursor-pointer border-emerald-400/60 bg-emerald-500/10'
+										: 'cursor-pointer border-slate-800 bg-slate-950/50 hover:border-slate-700'}"
+							>
+								<input
+									type="radio"
+									name="align-mode"
+									value="words-only"
+									disabled={!hasExistingLines}
+									bind:group={alignMode}
+									class="mt-0.5 accent-emerald-400"
+								/>
+								<div class="text-xs">
+									<div class="font-medium text-slate-100">
+										行タイミング固定・単語追従のみ
+									</div>
+									<div class="mt-0.5 text-[11px] text-slate-400">
+										{#if hasExistingLines}
+											配置済みの行タイミングは固定したまま、その区間内の音声だけから単語／文字追従を生成します
+										{:else}
+											既存の行タイミングがないため使用できません（先に行の時刻を配置してください）
+										{/if}
+									</div>
+								</div>
+							</label>
+						</div>
+
+						{#if alignMode === 'words-only' && hasExistingLines}
+							<div
+								class="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3"
+							>
+								<span class="text-[11px] font-medium text-slate-300">対象範囲:</span>
+								<label
+									class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-200"
+								>
+									<input
+										type="radio"
+										name="words-only-scope"
+										value="all"
+										bind:group={wordsOnlyScope}
+										class="accent-emerald-400"
+									/>
+									すべての行（{projectLineCount}行）
+								</label>
+								<label
+									class="inline-flex items-center gap-1.5 text-xs {selectedLineCount > 0
+										? 'cursor-pointer text-slate-200'
+										: 'cursor-not-allowed text-slate-500'}"
+								>
+									<input
+										type="radio"
+										name="words-only-scope"
+										value="selected"
+										disabled={selectedLineCount === 0}
+										bind:group={wordsOnlyScope}
+										class="accent-emerald-400"
+									/>
+									選択中の行のみ（{selectedLineCount}行）
+								</label>
+							</div>
+						{/if}
+					</section>
+
 					<!-- Error feedback -->
 					{#if runError}
 						<div
@@ -1067,7 +1199,8 @@
 						</label>
 					</div>
 
-					<!-- Lyrics input source -->
+					<!-- Lyrics input source (hidden in words-only mode: line text/timing is fixed) -->
+					{#if alignMode !== 'words-only'}
 					<section class="space-y-2">
 						<div class="text-xs font-semibold text-slate-200">歌詞入力ソース</div>
 						<div class="grid gap-2 sm:grid-cols-2">
@@ -1141,6 +1274,7 @@
 							</div>
 						{/if}
 					</section>
+					{/if}
 
 					<!-- Alignment options grid -->
 					<section class="grid gap-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4 sm:grid-cols-2">
@@ -1223,7 +1357,55 @@
 							</div>
 						</div>
 
-						<!-- End timestamp mode -->
+						<!-- Word/char follow-up granularity (applies to both full and words-only modes) -->
+						<div class="space-y-1 sm:col-span-2">
+							<div class="text-xs font-medium text-slate-300">追従の粒度</div>
+							<div class="grid gap-2 sm:grid-cols-2">
+								<label
+									class="flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-xs {granularity ===
+									'word'
+										? 'border-emerald-400/60 bg-emerald-500/10'
+										: 'border-slate-700 bg-slate-900/70 hover:border-slate-600'}"
+								>
+									<input
+										type="radio"
+										name="ai-granularity"
+										value="word"
+										bind:group={granularity}
+										class="mt-0.5 accent-emerald-400"
+									/>
+									<div class="min-w-0">
+										<div class="font-medium text-slate-100">単語単位</div>
+										<div class="text-[11px] text-slate-400">
+											Enhanced LRC / ASS \k 用の単語ごとのタイミング
+										</div>
+									</div>
+								</label>
+								<label
+									class="flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-xs {granularity ===
+									'char'
+										? 'border-emerald-400/60 bg-emerald-500/10'
+										: 'border-slate-700 bg-slate-900/70 hover:border-slate-600'}"
+								>
+									<input
+										type="radio"
+										name="ai-granularity"
+										value="char"
+										bind:group={granularity}
+										class="mt-0.5 accent-emerald-400"
+									/>
+									<div class="min-w-0">
+										<div class="font-medium text-slate-100">1文字単位</div>
+										<div class="text-[11px] text-slate-400">
+											カラオケ追従向けの文字ごとのタイミング
+										</div>
+									</div>
+								</label>
+							</div>
+						</div>
+
+						<!-- End timestamp mode & gap threshold (hidden in words-only mode: line timing is fixed) -->
+						{#if alignMode !== 'words-only'}
 						<div class="space-y-1">
 							<label for="ai-end-mode" class="block text-xs font-medium text-slate-300">
 								終了時刻生成モード
@@ -1254,6 +1436,7 @@
 								class="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none disabled:opacity-40"
 							/>
 						</div>
+						{/if}
 
 						<!-- Toggle switches -->
 						<div class="space-y-2 border-t border-slate-800 pt-3 sm:col-span-2">
