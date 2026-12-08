@@ -92,7 +92,7 @@ function isValidHealthResponse(value: unknown): value is HealthResponse {
 	return (
 		candidate.status === 'ok' &&
 		typeof candidate.version === 'string' &&
-		(candidate.device === 'cuda' || candidate.device === 'cpu') &&
+		(candidate.device === 'cuda' || candidate.device === 'mps' || candidate.device === 'cpu') &&
 		typeof candidate.ffmpegAvailable === 'boolean' &&
 		typeof candidate.demucsAvailable === 'boolean' &&
 		Array.isArray(candidate.availableEngines)

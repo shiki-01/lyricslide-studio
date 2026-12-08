@@ -68,7 +68,7 @@
 
 	const healthLabel = $derived.by(() => {
 		if (!health) return 'AI バックエンド未接続';
-		const dev = health.device === 'cuda' ? 'GPU' : 'CPU';
+		const dev = health.device === 'cuda' ? 'GPU' : health.device === 'mps' ? 'MPS' : 'CPU';
 		return health.gpuName ? `${dev} (${health.gpuName})` : dev;
 	});
 

@@ -73,6 +73,24 @@ describe('checkHealth', () => {
 		);
 	});
 
+	it('accepts Apple Silicon mps device in HealthResponse', async () => {
+		const mpsHealth: HealthResponse = {
+			...SAMPLE_HEALTH,
+			device: 'mps',
+			gpuName: 'Apple Silicon (MPS)'
+		};
+		const fetchMock = vi.fn().mockResolvedValue(
+			new Response(JSON.stringify(mpsHealth), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			})
+		);
+		vi.stubGlobal('fetch', fetchMock);
+
+		const res = await checkHealth('http://127.0.0.1:8765');
+		expect(res).toEqual(mpsHealth);
+	});
+
 	it('returns null gracefully when connection is refused', async () => {
 		const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
 		vi.stubGlobal('fetch', fetchMock);
