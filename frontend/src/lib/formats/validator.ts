@@ -122,10 +122,103 @@ export function validateLines(lines: StudioLyricsLine[]): ValidationIssue[] {
 					message: `Line ${i} has a word ("${offending.text}") whose timing is outside the line's range or reversed.`
 				});
 			}
+
+			for (let wIdx = 1; wIdx < words.length; wIdx++) {
+				if (words[wIdx].startMs <= words[wIdx - 1].startMs) {
+					issues.push({
+						severity: 'warning',
+						code: 'DUPLICATE_WORD_TIMESTAMP',
+						lineId: cur.id,
+						lineIndex: i,
+						message: `Line ${i} has words ("${words[wIdx - 1].text}", "${words[wIdx].text}") starting at the same or non-increasing timestamp (${words[wIdx].startMs}ms).`
+					});
+					break;
+				}
+			}
 		}
 	}
 
 	return issues;
+}
+
+export interface NormalizeWordTimingsOptions {
+	minStartMs?: number;
+	maxEndMs?: number;
+}
+
+/**
+ * Enforces strictly increasing integer `startMs` across words in reading order,
+ * clamping into `[minStartMs, maxEndMs]` when provided (whenever the span has room).
+ * Never reorders words (word order defines the displayed lyric text) and preserves
+ * `endMs === undefined` on open words.
+ */
+export function ensureUniqueWordTimings(
+	words: readonly WordTiming[],
+	opts?: NormalizeWordTimingsOptions
+): WordTiming[] {
+	if (words.length === 0) return [];
+
+	const n = words.length;
+	const lo =
+		typeof opts?.minStartMs === 'number' && Number.isFinite(opts.minStartMs)
+			? Math.max(0, Math.round(opts.minStartMs))
+			: 0;
+	const hi =
+		typeof opts?.maxEndMs === 'number' && Number.isFinite(opts.maxEndMs)
+			? Math.max(lo, Math.round(opts.maxEndMs))
+			: undefined;
+
+	// Degenerate range with fewer distinct integer ms than words: clamp safely into [lo, hi].
+	if (hi !== undefined && hi - lo < n - 1) {
+		const out: WordTiming[] = [];
+		let prevStart = lo;
+		for (const w of words) {
+			const rawStart = Number.isFinite(w.startMs) ? Math.round(w.startMs) : lo;
+			const startMs = Math.max(prevStart, Math.min(hi, Math.max(lo, rawStart)));
+			const copy: WordTiming = { text: w.text, startMs };
+			if (typeof w.endMs === 'number' && Number.isFinite(w.endMs)) {
+				copy.endMs = Math.max(startMs, Math.min(hi, Math.round(w.endMs)));
+			}
+			if (w.confidence !== undefined) copy.confidence = w.confidence;
+			out.push(copy);
+			prevStart = startMs;
+		}
+		return out;
+	}
+
+	const hasFullDurationRoom = hi === undefined || hi - lo >= n;
+	const starts: number[] = [];
+
+	for (let i = 0; i < n; i++) {
+		const rawStart = Number.isFinite(words[i].startMs) ? Math.round(words[i].startMs) : lo;
+		let s = Math.max(lo, rawStart);
+		if (hi !== undefined) {
+			const maxS = hasFullDurationRoom ? hi - (n - i) : hi - (n - 1 - i);
+			s = Math.min(s, maxS);
+		}
+		if (i > 0 && s <= starts[i - 1]) {
+			s = starts[i - 1] + 1;
+		}
+		starts.push(s);
+	}
+
+	return words.map((w, i) => {
+		const startMs = starts[i];
+		const nextStart = i + 1 < n ? starts[i + 1] : undefined;
+		const upperEnd = nextStart !== undefined ? nextStart : hi;
+		const copy: WordTiming = { text: w.text, startMs };
+
+		if (typeof w.endMs === 'number' && Number.isFinite(w.endMs)) {
+			const minEnd = upperEnd === undefined || upperEnd > startMs ? startMs + 1 : startMs;
+			let endMs = Math.max(minEnd, Math.round(w.endMs));
+			if (upperEnd !== undefined) {
+				endMs = Math.min(endMs, upperEnd);
+			}
+			copy.endMs = Math.max(startMs, endMs);
+		}
+		if (w.confidence !== undefined) copy.confidence = w.confidence;
+		return copy;
+	});
 }
 
 export interface AutoFixOptions {
@@ -187,17 +280,7 @@ export function autoFixLines(lines: StudioLyricsLine[], opts?: AutoFixOptions): 
 		if (!words || !words.length) continue;
 		const lo = line.timestamp;
 		const hi = typeof line.endTimestamp === 'number' ? line.endTimestamp : undefined;
-		const clamped: WordTiming[] = words.map((w) => {
-			let startMs = Math.max(lo, w.startMs);
-			if (typeof hi === 'number') startMs = Math.min(startMs, hi);
-			let endMs = typeof w.endMs === 'number' ? w.endMs : undefined;
-			if (typeof endMs === 'number') {
-				endMs = Math.max(lo, endMs);
-				if (typeof hi === 'number') endMs = Math.min(endMs, hi);
-				if (endMs < startMs) endMs = startMs;
-			}
-			return { ...w, startMs, endMs };
-		});
+		const clamped = ensureUniqueWordTimings(words, { minStartMs: lo, maxEndMs: hi });
 		line.formatProps = { ...line.formatProps, words: clamped };
 	}
 

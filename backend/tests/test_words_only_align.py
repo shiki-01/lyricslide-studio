@@ -25,7 +25,9 @@ from lyricslide_backend.jobs import JobManager
 from lyricslide_backend.main import create_app
 from lyricslide_backend.postprocess import (
     clamp_words_to_range,
+    ensure_unique_word_starts,
     fallback_even_words,
+    sanitize_words_for_line,
     split_words_to_chars,
 )
 from lyricslide_backend.schemas import AlignedWord, AlignLineInput, AlignRequest
@@ -130,25 +132,20 @@ def test_split_words_to_chars_japanese_english_mixed_and_rounding() -> None:
     ]
     chars = split_words_to_chars(words)
 
-    # Exact text concatenation preservation
+    # Exact text concatenation preservation with zero standalone whitespace-only tokens
     assert "".join(c.text for c in chars) == "".join(w.text for w in words)
+    assert all(not c.text.isspace() for c in chars)
 
-    # First word ("夜空を") rounding absorbed into final char end_ms == 1010
+    # First word ("夜空を") absorbs trailing whitespace-only word & next leading space on "を"
     jp_chars = chars[:3]
-    assert [c.text for c in jp_chars] == ["夜", "空", "を"]
+    assert [c.text for c in jp_chars] == ["夜", "空", "を  "]
     assert jp_chars[0].start_ms == 1000
     assert jp_chars[-1].end_ms == 1010
 
-    # Whitespace-only word kept as single token
-    assert chars[3].text == " "
-    assert chars[3].start_ms == 1010
-    assert chars[3].end_ms == 1020
-
-    # Leading space in " Hello" gets 0ms, 5 letters evenly split 500ms -> 100ms each
-    en_chars = chars[4:10]
-    assert [c.text for c in en_chars] == [" ", "H", "e", "l", "l", "o"]
-    assert en_chars[0].start_ms == 1020 and en_chars[0].end_ms == 1020
-    assert [(c.start_ms, c.end_ms) for c in en_chars[1:]] == [
+    # 5 letters of " Hello" evenly split 500ms -> 100ms each (no 0ms standalone space token)
+    en_chars = chars[3:8]
+    assert [c.text for c in en_chars] == ["H", "e", "l", "l", "o"]
+    assert [(c.start_ms, c.end_ms) for c in en_chars] == [
         (1020, 1120),
         (1120, 1220),
         (1220, 1320),
@@ -156,26 +153,49 @@ def test_split_words_to_chars_japanese_english_mixed_and_rounding() -> None:
         (1420, 1520),
     ]
 
-    # Internal space in "a b" gets 0ms at midpoint
-    ab_chars = chars[10:]
-    assert [c.text for c in ab_chars] == ["a", " ", "b"]
+    # Internal space in "a b" attaches to "a " instead of creating a 0ms standalone space token
+    ab_chars = chars[8:]
+    assert [c.text for c in ab_chars] == ["a ", "b"]
     assert ab_chars[0].start_ms == 1520 and ab_chars[0].end_ms == 1720
-    assert ab_chars[1].start_ms == 1720 and ab_chars[1].end_ms == 1720
-    assert ab_chars[2].start_ms == 1720 and ab_chars[2].end_ms == 1920
+    assert ab_chars[1].start_ms == 1720 and ab_chars[1].end_ms == 1920
 
-    # Global monotonicity and valid bounds
+    # Strict monotonicity (no two tokens share the same start_ms) and valid bounds
     for idx, ch in enumerate(chars):
         assert ch.start_ms <= ch.end_ms
         if idx > 0:
-            assert ch.start_ms >= chars[idx - 1].start_ms
+            assert ch.start_ms > chars[idx - 1].start_ms
 
 
-def test_split_words_to_chars_zero_duration_word() -> None:
+def test_split_words_to_chars_zero_duration_word_dedupes_starts() -> None:
     chars = split_words_to_chars(
         [AlignedWord(text="星々", start_ms=500, end_ms=500, confidence=0.5)]
     )
     assert [c.text for c in chars] == ["星", "々"]
-    assert all(c.start_ms == 500 and c.end_ms == 500 for c in chars)
+    assert chars[0].start_ms == 500 and chars[0].end_ms == 501
+    assert chars[1].start_ms == 501 and chars[1].end_ms == 502
+
+
+def test_sanitize_words_for_line_strips_phantom_whisper_spaces() -> None:
+    # Japanese line with no spaces at all: Whisper leading/inter-word spaces are stripped
+    jp_words = [
+        AlignedWord(text=" ", start_ms=1000, end_ms=1000, confidence=0.5),
+        AlignedWord(text=" 夜空を", start_ms=1000, end_ms=1500, confidence=0.9),
+        AlignedWord(text=" 見上げて", start_ms=1500, end_ms=2000, confidence=0.8),
+    ]
+    cleaned_jp = sanitize_words_for_line(jp_words, "夜空を見上げて")
+    assert [w.text for w in cleaned_jp] == ["夜空を", "見上げて"]
+
+    # Line with one real space: phantom leading/internal spaces dropped, real space kept (attached)
+    mixed_words = [
+        AlignedWord(text=" 星", start_ms=1000, end_ms=1300, confidence=0.9),
+        AlignedWord(text=" 空", start_ms=1300, end_ms=1600, confidence=0.9),
+        AlignedWord(text=" ", start_ms=1600, end_ms=1600, confidence=0.5),
+        AlignedWord(text=" Sky", start_ms=1600, end_ms=2200, confidence=0.85),
+    ]
+    cleaned_mixed = sanitize_words_for_line(mixed_words, "星空 Sky")
+    assert "".join(w.text for w in cleaned_mixed) == "星空 Sky"
+    assert all(not w.text.isspace() for w in cleaned_mixed)
+    assert [w.text for w in cleaned_mixed] == ["星", "空 ", "Sky"]
 
 
 def test_clamp_words_to_range_strict_bounds_and_monotonicity() -> None:
@@ -190,15 +210,28 @@ def test_clamp_words_to_range_strict_bounds_and_monotonicity() -> None:
     clamped = clamp_words_to_range(raw, 1000, 2000)
     assert len(clamped) == 4
     assert clamped[0].start_ms == 1000 and clamped[0].end_ms == 1100
-    assert clamped[1].start_ms == 1500 and clamped[1].end_ms == 1800
-    # Out-of-order start_ms clamped up to previous start_ms (1500)
-    assert clamped[2].start_ms == 1500 and clamped[2].end_ms == 1900
+    assert clamped[1].start_ms == 1500 and clamped[1].end_ms == 1501
+    # Out-of-order start_ms strictly incremented past previous start_ms (1500 -> 1501)
+    assert clamped[2].start_ms == 1501 and clamped[2].end_ms == 1900
     assert clamped[3].start_ms == 1950 and clamped[3].end_ms == 2000
 
     for i, w in enumerate(clamped):
-        assert 1000 <= w.start_ms <= w.end_ms <= 2000
+        assert 1000 <= w.start_ms < w.end_ms <= 2000
         if i > 0:
-            assert w.start_ms >= clamped[i - 1].start_ms
+            assert w.start_ms > clamped[i - 1].start_ms
+
+    # Words piled up at the upper bound are shifted back to stay strictly increasing inside [lo, hi]
+    piled_end = [
+        AlignedWord(text="a", start_ms=2000, end_ms=2000, confidence=0.9),
+        AlignedWord(text="b", start_ms=2000, end_ms=2000, confidence=0.9),
+        AlignedWord(text="c", start_ms=2000, end_ms=2000, confidence=0.9),
+    ]
+    deduped_end = ensure_unique_word_starts(piled_end, min_start_ms=1000, max_end_ms=2000)
+    assert [(w.start_ms, w.end_ms) for w in deduped_end] == [
+        (1997, 1998),
+        (1998, 1999),
+        (1999, 2000),
+    ]
 
     # Degenerate range (end_ms <= start_ms) does not crash
     collapsed = clamp_words_to_range(raw, 1500, 1200)
@@ -545,9 +578,14 @@ def test_granularity_char_works_for_both_full_and_words_only_modes() -> None:
         granularity="char",
         duration_ms=5000,
     )
-    assert [w.text for w in full_res.lines[0].words] == ["星", "空", " ", "S", "k", "y"]
+    assert [w.text for w in full_res.lines[0].words] == ["星", "空 ", "S", "k", "y"]
+    assert "".join(w.text for w in full_res.lines[0].words) == "星空 Sky"
     assert full_res.lines[0].words[0].start_ms == 1000
     assert full_res.lines[0].words[-1].end_ms == 2200
+    assert all(
+        full_res.lines[0].words[i].start_ms > full_res.lines[0].words[i - 1].start_ms
+        for i in range(1, len(full_res.lines[0].words))
+    )
 
     wo_res = aligner.align(
         Path("song.wav"),
@@ -556,9 +594,14 @@ def test_granularity_char_works_for_both_full_and_words_only_modes() -> None:
         granularity="char",
         duration_ms=5000,
     )
-    assert [w.text for w in wo_res.lines[0].words] == ["星", "空", " ", "S", "k", "y"]
+    assert [w.text for w in wo_res.lines[0].words] == ["星", "空 ", "S", "k", "y"]
+    assert "".join(w.text for w in wo_res.lines[0].words) == "星空 Sky"
     assert wo_res.lines[0].words[0].start_ms == 1000
     assert wo_res.lines[0].words[-1].end_ms == 2200
+    assert all(
+        wo_res.lines[0].words[i].start_ms > wo_res.lines[0].words[i - 1].start_ms
+        for i in range(1, len(wo_res.lines[0].words))
+    )
 
 
 # ---------------------------------------------------------------------------

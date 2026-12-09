@@ -18,11 +18,13 @@ from lyricslide_backend.postprocess import (
     _clamp_confidence,
     _extract_word,
     clamp_words_to_range,
+    ensure_unique_word_starts,
     extract_vad_segments,
     fallback_even_words,
     normalize_for_lyricslide,
     prepare_lines_for_alignment,
     rebind_aligned_lines,
+    sanitize_words_for_line,
     split_words_to_chars,
 )
 from lyricslide_backend.schemas import (
@@ -301,10 +303,33 @@ class StableTsAligner(AlignerEngine):
             gap_threshold_ms=gap_threshold_ms,
         )
         if granularity == "char":
-            normalized_lines = [
-                line.model_copy(update={"words": split_words_to_chars(line.words)})
-                for line in normalized_lines
-            ]
+            char_lines: list[AlignedLine] = []
+            for idx, line in enumerate(normalized_lines):
+                next_ts = (
+                    normalized_lines[idx + 1].timestamp
+                    if idx + 1 < len(normalized_lines)
+                    else None
+                )
+                word_upper = (
+                    line.end_timestamp
+                    if line.end_timestamp is not None
+                    else (
+                        next_ts
+                        if next_ts is not None
+                        else (
+                            max(resolved_duration_ms, line.timestamp)
+                            if resolved_duration_ms > 0
+                            else None
+                        )
+                    )
+                )
+                char_words = ensure_unique_word_starts(
+                    split_words_to_chars(line.words),
+                    min_start_ms=line.timestamp,
+                    max_end_ms=word_upper,
+                )
+                char_lines.append(line.model_copy(update={"words": char_words}))
+            normalized_lines = char_lines
         vad_segments = extract_vad_segments(
             nonspeech_sections,
             raw_segments,
@@ -473,9 +498,14 @@ class StableTsAligner(AlignerEngine):
                     raw_words = []
 
             if raw_words:
-                clamped_words = clamp_words_to_range(raw_words, line_start_ms, clip_end_ms)
+                sanitized_words = sanitize_words_for_line(raw_words, line.text)
+                clamped_words = clamp_words_to_range(sanitized_words, line_start_ms, clip_end_ms)
                 if granularity == "char":
-                    clamped_words = split_words_to_chars(clamped_words)
+                    clamped_words = clamp_words_to_range(
+                        split_words_to_chars(clamped_words),
+                        line_start_ms,
+                        clip_end_ms,
+                    )
             else:
                 clamped_words = []
 

@@ -429,4 +429,30 @@ describe('applyAlignMerge', () => {
 		expect(merged[2].timestamp).toBe(5001);
 		expect(new Set(merged.map((l) => l.timestamp)).size).toBe(3);
 	});
+
+	it('enforces strictly increasing word startMs when merging proposed words with colliding starts', () => {
+		const existing: StudioLyricsLine[] = [
+			makeExisting({ id: 'w-dup', timestamp: 1000, endTimestamp: 3000, text: 'ab' })
+		];
+		const aligned: AlignedLine[] = [
+			makeAligned({
+				index: 0,
+				id: 'w-dup',
+				timestamp: 1000,
+				endTimestamp: 3000,
+				text: 'ab',
+				words: [
+					{ text: 'a', startMs: 1000, endMs: 1000, confidence: 0.9 },
+					{ text: 'b', startMs: 1000, endMs: 1500, confidence: 0.8 }
+				]
+			})
+		];
+
+		const rows = buildAlignDiffRows(existing, aligned);
+		const merged = applyAlignMerge(existing, rows, { includeWords: true });
+		expect(merged[0].formatProps?.words).toEqual([
+			{ text: 'a', startMs: 1000, endMs: 1001, confidence: 0.9 },
+			{ text: 'b', startMs: 1001, endMs: 1500, confidence: 0.8 }
+		]);
+	});
 });

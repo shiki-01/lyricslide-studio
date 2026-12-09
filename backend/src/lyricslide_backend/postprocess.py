@@ -371,6 +371,195 @@ def rebind_aligned_lines(
     return interpolated
 
 
+def sanitize_words_for_line(
+    words: list[AlignedWord],
+    line_text: str | None = None,
+) -> list[AlignedWord]:
+    """Remove phantom Whisper whitespace and fold standalone whitespace tokens.
+
+    - When `line_text` is provided and its non-whitespace characters match `words`,
+      only whitespace that actually existed at the corresponding character boundary
+      in `line_text` is kept (attached to the preceding word, never standalone).
+    - When `line_text` contains no whitespace at all, all whitespace is stripped.
+    - Otherwise, leading/trailing phantom whitespace (unless present in `line_text`)
+      is stripped and any standalone whitespace-only tokens are folded into the
+      preceding word so no single-space word tokens are emitted.
+    """
+    if not words:
+        return []
+
+    if line_text is not None and not any(ch.isspace() for ch in line_text):
+        stripped: list[AlignedWord] = []
+        for word in words:
+            cleaned_text = "".join(ch for ch in word.text if not ch.isspace())
+            if not cleaned_text:
+                continue
+            stripped.append(word.model_copy(update={"text": cleaned_text}))
+        return stripped
+
+    # Exact character-boundary correspondence against `line_text` (standard in forced alignment)
+    if line_text is not None:
+        ref_chars: list[str] = []
+        allowed_space_before: set[int] = set()
+        saw_ws = False
+        for ch in line_text:
+            if ch.isspace():
+                saw_ws = True
+            else:
+                if saw_ws:
+                    allowed_space_before.add(len(ref_chars))
+                    saw_ws = False
+                ref_chars.append(ch)
+        if saw_ws:
+            allowed_space_before.add(len(ref_chars))
+
+        word_chars = [ch for w in words for ch in w.text if not ch.isspace()]
+        if word_chars == ref_chars:
+            cleaned: list[AlignedWord] = []
+            char_cursor = 0
+            pending_space = False
+
+            for word in words:
+                buf: list[str] = []
+                for ch in word.text:
+                    if ch.isspace():
+                        pending_space = True
+                        continue
+                    if pending_space and char_cursor in allowed_space_before:
+                        if buf:
+                            buf.append(" ")
+                        elif cleaned and not cleaned[-1].text.endswith(" "):
+                            cleaned[-1] = cleaned[-1].model_copy(
+                                update={"text": f"{cleaned[-1].text} "}
+                            )
+                    pending_space = False
+                    buf.append(ch)
+                    char_cursor += 1
+                if buf:
+                    cleaned.append(word.model_copy(update={"text": "".join(buf)}))
+
+            return cleaned
+
+    # Fallback when `line_text` is absent (transcription mode) or mismatched
+    allow_leading = bool(line_text) and line_text[0].isspace()
+    allow_trailing = bool(line_text) and line_text[-1].isspace()
+
+    cleaned_fb: list[AlignedWord] = []
+    for word in words:
+        if not word.text:
+            continue
+        if word.text.isspace():
+            if cleaned_fb and not cleaned_fb[-1].text[-1].isspace():
+                cleaned_fb[-1] = cleaned_fb[-1].model_copy(
+                    update={"text": f"{cleaned_fb[-1].text} "}
+                )
+            continue
+
+        text = word.text
+        if not cleaned_fb and not allow_leading:
+            text = text.lstrip()
+        elif cleaned_fb and text[0].isspace():
+            # Attach inter-word leading space to the previous word instead of keeping
+            # leading whitespace that later splits into a standalone space token.
+            if not cleaned_fb[-1].text[-1].isspace():
+                cleaned_fb[-1] = cleaned_fb[-1].model_copy(
+                    update={"text": f"{cleaned_fb[-1].text} "}
+                )
+            text = text.lstrip()
+
+        if text:
+            cleaned_fb.append(word.model_copy(update={"text": text}))
+
+    if cleaned_fb and not allow_trailing:
+        last_text = cleaned_fb[-1].text.rstrip()
+        if last_text:
+            cleaned_fb[-1] = cleaned_fb[-1].model_copy(update={"text": last_text})
+        else:
+            cleaned_fb.pop()
+
+    return cleaned_fb
+
+
+def ensure_unique_word_starts(
+    words: list[AlignedWord],
+    *,
+    min_start_ms: int = 0,
+    max_end_ms: int | None = None,
+) -> list[AlignedWord]:
+    """Enforce strictly increasing `start_ms` across words in reading order.
+
+    Guarantees (whenever `max_end_ms` is None or `max_end_ms - min_start_ms >= len(words) - 1`):
+    - `start_ms >= min_start_ms`
+    - `words[i].start_ms > words[i - 1].start_ms` (minimum +1ms separation)
+    - `end_ms >= start_ms + 1` when span permits (`max_end_ms - min_start_ms >= len(words)`),
+      otherwise `end_ms >= start_ms`
+    - `end_ms <= next_word.start_ms` and `end_ms <= max_end_ms` (when `max_end_ms` is set)
+    """
+    if not words:
+        return []
+
+    n = len(words)
+    lo = max(0, int(min_start_ms))
+    hi = max(lo, int(max_end_ms)) if max_end_ms is not None else None
+
+    if hi is not None and hi - lo < n - 1:
+        # Degenerate range with fewer distinct integer ms than words: clamp safely into [lo, hi].
+        result_deg: list[AlignedWord] = []
+        prev_s = lo
+        for word in words:
+            w_start = max(prev_s, min(hi, max(lo, int(word.start_ms))))
+            w_end = max(w_start, min(hi, int(word.end_ms)))
+            result_deg.append(
+                AlignedWord(
+                    text=word.text,
+                    start_ms=w_start,
+                    end_ms=w_end,
+                    confidence=_clamp_confidence(word.confidence),
+                )
+            )
+            prev_s = w_start
+        return result_deg
+
+    has_full_duration_room = hi is None or (hi - lo >= n)
+
+    starts: list[int] = []
+    for i, word in enumerate(words):
+        raw_s = max(lo, int(word.start_ms))
+        if hi is not None:
+            max_s = hi - (n - i) if has_full_duration_room else hi - (n - 1 - i)
+            raw_s = min(raw_s, max_s)
+        if i > 0 and raw_s <= starts[i - 1]:
+            raw_s = starts[i - 1] + 1
+        starts.append(raw_s)
+
+    result: list[AlignedWord] = []
+    for i, word in enumerate(words):
+        w_start = starts[i]
+        next_start = starts[i + 1] if i + 1 < n else None
+        upper_end = next_start if next_start is not None else hi
+        min_end = (
+            w_start + 1
+            if (upper_end is None or upper_end > w_start)
+            else w_start
+        )
+        raw_end = int(word.end_ms)
+        w_end = max(min_end, raw_end)
+        if upper_end is not None:
+            w_end = min(w_end, upper_end)
+        w_end = max(w_start, w_end)
+
+        result.append(
+            AlignedWord(
+                text=word.text,
+                start_ms=w_start,
+                end_ms=w_end,
+                confidence=_clamp_confidence(word.confidence),
+            )
+        )
+
+    return result
+
+
 def normalize_for_lyricslide(
     lines: list[AlignedLine],
     duration_ms: int,
@@ -384,7 +573,8 @@ def normalize_for_lyricslide(
     - Ascending sort order
     - Strictly increasing timestamps (duplicate collision resolved with +1ms step)
     - `endTimestamp` controlled by `end_timestamp_mode` ("always" | "gap" | "never")
-    - Word timestamps clamped (`startMs >= line.timestamp`, `endMs >= startMs`)
+    - Word timestamps sanitized (no phantom/standalone spaces) and clamped with strictly
+      increasing `startMs` (`startMs >= line.timestamp`, `endMs >= startMs`)
     """
     if not lines:
         return []
@@ -417,7 +607,7 @@ def normalize_for_lyricslide(
             ts = adjusted_starts[i - 1] + 1
         adjusted_starts.append(ts)
 
-    # Step 4 & 5: apply endTimestampMode and clamp words
+    # Step 4 & 5: apply endTimestampMode and sanitize/clamp words with unique starts
     normalized: list[AlignedLine] = []
     count = len(prepared)
     for i, (_orig_ts, _pos, raw_end, line) in enumerate(prepared):
@@ -450,25 +640,20 @@ def normalize_for_lyricslide(
                 else:
                     final_end = None
 
-        clamped_words: list[AlignedWord] = []
-        for word in line.words:
-            w_start = max(start_ms, int(word.start_ms))
-            w_end = max(w_start, int(word.end_ms))
-            if final_end is not None:
-                w_start = min(w_start, final_end)
-                w_end = min(max(w_start, w_end), final_end)
-            elif max_ms > 0:
-                upper = max(max_ms, start_ms)
-                w_start = min(w_start, upper)
-                w_end = min(max(w_start, w_end), upper)
-            clamped_words.append(
-                AlignedWord(
-                    text=word.text,
-                    start_ms=w_start,
-                    end_ms=w_end,
-                    confidence=_clamp_confidence(word.confidence),
-                )
-            )
+        word_upper: int | None
+        if final_end is not None:
+            word_upper = final_end
+        elif max_ms > 0:
+            word_upper = max(max_ms, start_ms)
+        else:
+            word_upper = None
+
+        sanitized_words = sanitize_words_for_line(line.words, line.text)
+        clamped_words = ensure_unique_word_starts(
+            sanitized_words,
+            min_start_ms=start_ms,
+            max_end_ms=word_upper,
+        )
 
         normalized.append(
             AlignedLine(
@@ -562,19 +747,21 @@ def extract_vad_segments(
 
 
 def split_words_to_chars(words: list[AlignedWord]) -> list[AlignedWord]:
-    """Split word-level timings into 1-character timings while preserving exact text and bounds.
+    """Split word-level timings into 1-character timings while preserving text and unique starts.
 
-    - Whitespace-only words are preserved as a single token.
-    - Internal/leading/trailing whitespace characters inside multi-char words are emitted
-      as 0ms boundary tokens so non-whitespace characters evenly share `[w.start_ms, w.end_ms]`.
-    - Concatenating `.text` across all output tokens matches the concatenation of input words.
-    - Every token satisfies `start_ms >= prev.start_ms` and `start_ms <= end_ms`.
-    - Rounding remainder is absorbed so the final character of each word ends at `w.end_ms`.
+    - Never emits standalone whitespace-only tokens: internal/between-word whitespace is
+      attached to the preceding character token (or prepended to the first character if no
+      preceding token exists), so `"".join(c.text for c in out)` preserves non-empty text
+      without creating 0ms single-space tokens.
+    - Non-whitespace characters evenly share `[w.start_ms, w.end_ms]`, with rounding remainder
+      absorbed into the final character of each word.
+    - Output tokens always have strictly increasing `start_ms` (`start_ms > prev.start_ms`).
     """
     if not words:
         return []
 
     result: list[AlignedWord] = []
+    pending_leading_ws = ""
     prev_start = 0
 
     for word in words:
@@ -586,40 +773,42 @@ def split_words_to_chars(words: list[AlignedWord]) -> list[AlignedWord]:
         w_start = max(prev_start, max(0, int(word.start_ms)))
         w_end = max(w_start, max(0, int(word.end_ms)))
 
-        weights = [0 if ch.isspace() else 1 for ch in text]
-        total_weight = sum(weights)
-
-        if total_weight == 0:
-            # Whitespace-only word: keep as a single token
-            result.append(
-                AlignedWord(
-                    text=text,
-                    start_ms=w_start,
-                    end_ms=w_end,
-                    confidence=conf,
-                )
-            )
-            prev_start = w_start
+        non_ws_count = sum(1 for ch in text if not ch.isspace())
+        if non_ws_count == 0:
+            # Whitespace-only word: fold into preceding character token (or buffer if leading).
+            if result:
+                result[-1] = result[-1].model_copy(update={"text": f"{result[-1].text}{text}"})
+            else:
+                pending_leading_ws += text
             continue
 
         span = w_end - w_start
-        n_chars = len(text)
-        cum_weight = 0
+        emitted_non_ws = 0
 
-        for idx, (ch, weight) in enumerate(zip(text, weights)):
-            raw_start = w_start + round(span * (cum_weight / total_weight))
-            cum_weight += weight
-            if idx == n_chars - 1:
+        for ch in text:
+            if ch.isspace():
+                if result:
+                    result[-1] = result[-1].model_copy(update={"text": f"{result[-1].text}{ch}"})
+                else:
+                    pending_leading_ws += ch
+                continue
+
+            raw_start = w_start + round(span * (emitted_non_ws / non_ws_count))
+            emitted_non_ws += 1
+            if emitted_non_ws == non_ws_count:
                 raw_end = w_end
             else:
-                raw_end = w_start + round(span * (cum_weight / total_weight))
+                raw_end = w_start + round(span * (emitted_non_ws / non_ws_count))
 
             c_start = max(prev_start, min(raw_start, w_end))
-            c_end = w_end if idx == n_chars - 1 else max(c_start, min(raw_end, w_end))
+            c_end = w_end if emitted_non_ws == non_ws_count else max(c_start, min(raw_end, w_end))
+
+            token_text = f"{pending_leading_ws}{ch}" if pending_leading_ws else ch
+            pending_leading_ws = ""
 
             result.append(
                 AlignedWord(
-                    text=ch,
+                    text=token_text,
                     start_ms=c_start,
                     end_ms=c_end,
                     confidence=conf,
@@ -627,7 +816,7 @@ def split_words_to_chars(words: list[AlignedWord]) -> list[AlignedWord]:
             )
             prev_start = c_start
 
-    return result
+    return ensure_unique_word_starts(result)
 
 
 def clamp_words_to_range(
@@ -635,32 +824,13 @@ def clamp_words_to_range(
     start_ms: int,
     end_ms: int,
 ) -> list[AlignedWord]:
-    """Strictly clamp word timings into `[start_ms, end_ms]` with monotonic non-decreasing starts."""
+    """Strictly clamp word timings into `[start_ms, end_ms]` with strictly increasing starts."""
     if not words:
         return []
 
     lo = max(0, int(start_ms))
     hi = max(lo, int(end_ms))
-
-    clamped: list[AlignedWord] = []
-    prev_start = lo
-
-    for word in words:
-        w_start = max(lo, min(hi, int(word.start_ms)))
-        if w_start < prev_start:
-            w_start = prev_start
-        w_end = max(w_start, min(hi, int(word.end_ms)))
-        clamped.append(
-            AlignedWord(
-                text=word.text,
-                start_ms=w_start,
-                end_ms=w_end,
-                confidence=_clamp_confidence(word.confidence),
-            )
-        )
-        prev_start = w_start
-
-    return clamped
+    return ensure_unique_word_starts(words, min_start_ms=lo, max_end_ms=hi)
 
 
 def fallback_even_words(
@@ -679,12 +849,13 @@ def fallback_even_words(
     hi = max(lo, int(end_ms))
 
     if granularity == "char":
-        return split_words_to_chars(
+        chars = split_words_to_chars(
             [AlignedWord(text=clean_text, start_ms=lo, end_ms=hi, confidence=0.0)]
         )
+        return clamp_words_to_range(chars, lo, hi)
 
     raw_tokens = [tok for tok in clean_text.split(" ") if tok]
-    tokens = [tok if idx == 0 else f" {tok}" for idx, tok in enumerate(raw_tokens)]
+    tokens = [tok if idx == len(raw_tokens) - 1 else f"{tok} " for idx, tok in enumerate(raw_tokens)]
     if not tokens:
         return []
 
@@ -715,4 +886,4 @@ def fallback_even_words(
         )
         prev_start = t_start
 
-    return result
+    return clamp_words_to_range(result, lo, hi)

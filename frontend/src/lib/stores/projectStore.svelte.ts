@@ -3,6 +3,7 @@
  * Undo/Redo history, VAD segments, and debounced IndexedDB auto-save.
  */
 
+import { ensureUniqueWordTimings } from '$lib/formats/validator';
 import {
 	deleteProject as deleteProjectFromDb,
 	getMeta,
@@ -299,12 +300,14 @@ export class ProjectStore {
 		const nextLines: StudioLyricsLine[] = result.lines.map((aligned) => {
 			const prev = aligned.id ? existingById.get(aligned.id) : undefined;
 			const id = prev?.id ?? aligned.id ?? createLineId();
-			const words = aligned.words.map((w) => ({
-				text: w.text,
-				startMs: Math.round(w.startMs),
-				endMs: Math.round(w.endMs),
-				confidence: w.confidence
-			}));
+			const words = ensureUniqueWordTimings(
+				aligned.words.map((w) => ({
+					text: w.text,
+					startMs: Math.round(w.startMs),
+					endMs: Math.round(w.endMs),
+					confidence: w.confidence
+				}))
+			);
 
 			const line: StudioLyricsLine = {
 				id,

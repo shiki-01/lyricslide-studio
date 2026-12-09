@@ -10,6 +10,7 @@
  * - `endTimestamp > timestamp` when present
  */
 
+import { ensureUniqueWordTimings } from '$lib/formats/validator';
 import type { LineFormatProps, StudioLyricsLine, WordTiming } from '$lib/types/lyrics';
 
 export interface ClipboardWordOffset {
@@ -277,13 +278,17 @@ export function scaleLines(
 			next.endTimestamp = Math.max(next.timestamp + 1, mapTime(line.endTimestamp));
 		}
 		if (line.formatProps?.words && next.formatProps) {
-			next.formatProps.words = line.formatProps.words.map((word) => {
+			const scaledWords = line.formatProps.words.map((word) => {
 				const startMs = mapTime(word.startMs);
 				const scaledWord: WordTiming = { ...word, startMs };
 				if (word.endMs !== undefined) {
 					scaledWord.endMs = Math.max(startMs, mapTime(word.endMs));
 				}
 				return scaledWord;
+			});
+			next.formatProps.words = ensureUniqueWordTimings(scaledWords, {
+				minStartMs: next.timestamp,
+				maxEndMs: next.endTimestamp
 			});
 		}
 		return next;
@@ -653,7 +658,10 @@ export function mergeLines(
 		collectedWords.sort((a, b) => a.startMs - b.startMs);
 		merged.formatProps = {
 			...(baseProps ?? {}),
-			words: collectedWords
+			words: ensureUniqueWordTimings(collectedWords, {
+				minStartMs: merged.timestamp,
+				maxEndMs: merged.endTimestamp
+			})
 		};
 	} else if (baseProps) {
 		merged.formatProps = baseProps;
@@ -782,7 +790,7 @@ export function clampMoveOrResize(
 
 		if (oldDur > 0 && newDur > 0 && newDur !== oldDur) {
 			const scale = newDur / oldDur;
-			updated.formatProps.words = current.formatProps.words.map((word) => {
+			const scaledWords = current.formatProps.words.map((word) => {
 				const startMs = Math.max(
 					finalStart,
 					Math.min(updated.endTimestamp!, Math.round(finalStart + (word.startMs - origStart) * scale))
@@ -795,6 +803,10 @@ export function clampMoveOrResize(
 					);
 				}
 				return w;
+			});
+			updated.formatProps.words = ensureUniqueWordTimings(scaledWords, {
+				minStartMs: finalStart,
+				maxEndMs: updated.endTimestamp
 			});
 		} else {
 			const delta = finalStart - origStart;

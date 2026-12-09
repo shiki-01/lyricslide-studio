@@ -297,4 +297,26 @@ describe('clampMoveOrResize', () => {
 		const resEnd = clampMoveOrResize(lines, 'l4', 13000, 20000, { durationMs: 16000 });
 		expect(resEnd[3].endTimestamp).toBe(16000);
 	});
+
+	it('keeps word startMs strictly increasing when shrinking a line tightly', () => {
+		const lines: StudioLyricsLine[] = [
+			{
+				id: 'tight',
+				timestamp: 1000,
+				endTimestamp: 5000,
+				text: 'abc',
+				formatProps: {
+					words: [
+						{ text: 'a', startMs: 1000, endMs: 1010 },
+						{ text: 'b', startMs: 1010, endMs: 1020 },
+						{ text: 'c', startMs: 1020, endMs: 5000 }
+					]
+				}
+			}
+		];
+		const shrunk = clampMoveOrResize(lines, 'tight', 1000, 1050);
+		const words = shrunk[0].formatProps?.words ?? [];
+		expect(words[0].startMs).toBeLessThan(words[1].startMs);
+		expect(words[1].startMs).toBeLessThan(words[2].startMs);
+	});
 });

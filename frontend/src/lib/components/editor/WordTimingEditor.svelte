@@ -10,6 +10,7 @@
 		X
 	} from '@lucide/svelte';
 	import { formatMsToTimestamp, parseTimestampToMs } from '$lib/formats/timestamp';
+	import { ensureUniqueWordTimings } from '$lib/formats/validator';
 	import type { StudioLyricsLine, WordTiming } from '$lib/types/lyrics';
 
 	export interface WordTimingEditorProps {
@@ -90,19 +91,31 @@
 		onChange(next, 'Edit word text');
 	}
 
-	function updateWordStart(index: number, raw: string): void {
+	function updateWordStart(index: number, raw: string, inputEl?: HTMLInputElement): void {
 		const parsed = parseTimestampToMs(raw);
-		if (parsed === null) return;
+		if (parsed === null) {
+			if (inputEl && words[index]) {
+				inputEl.value = formatMsToTimestamp(words[index].startMs);
+			}
+			return;
+		}
 		const next = cloneWords(words);
 		const target = next[index];
 		if (!target) return;
 		const clamped = Math.max(0, Math.round(parsed));
-		if (clamped === target.startMs) return;
 		target.startMs = clamped;
 		if (target.endMs !== undefined && target.endMs < clamped) {
 			target.endMs = clamped;
 		}
-		onChange(next, 'Edit word start time');
+		const normalized = ensureUniqueWordTimings(next);
+		if (inputEl && normalized[index]) {
+			inputEl.value = formatMsToTimestamp(normalized[index].startMs);
+		}
+		const changed = normalized.some(
+			(w, i) => w.startMs !== words[i]?.startMs || w.endMs !== words[i]?.endMs
+		);
+		if (!changed) return;
+		onChange(normalized, 'Edit word start time');
 	}
 
 	function updateWordEnd(index: number, raw: string): void {
@@ -133,7 +146,8 @@
 		if (target.endMs !== undefined && target.endMs < ms) {
 			target.endMs = ms;
 		}
-		onChange(next, 'Set word start to playhead');
+		const normalized = ensureUniqueWordTimings(next);
+		onChange(normalized, 'Set word start to playhead');
 	}
 
 	function setWordEndToPlayhead(index: number): void {
@@ -148,7 +162,7 @@
 	function addWord(): void {
 		const next = cloneWords(words);
 		const last = next[next.length - 1];
-		const startMs = last ? (last.endMs ?? last.startMs + 250) : line.timestamp;
+		const startMs = last ? Math.max(last.startMs + 1, last.endMs ?? last.startMs + 250) : line.timestamp;
 		const endMs = Math.max(startMs + 200, Math.min(effectiveEndMs, startMs + 400));
 		next.push({ text: '', startMs, endMs });
 		onChange(next, 'Add word timing');
@@ -179,7 +193,7 @@
 		};
 
 		next.splice(index, 1, first, second);
-		onChange(next, 'Split word timing');
+		onChange(ensureUniqueWordTimings(next), 'Split word timing');
 	}
 
 	function mergeWithNext(index: number): void {
@@ -311,7 +325,7 @@
 							aria-label="Word {idx + 1} start"
 							value={formatMsToTimestamp(word.startMs)}
 							class="w-[72px] rounded border border-slate-800 bg-slate-900 px-1 py-0.5 font-mono text-[10px] text-cyan-300 focus:border-cyan-500 focus:outline-none"
-							onchange={(e) => updateWordStart(idx, e.currentTarget.value)}
+							onchange={(e) => updateWordStart(idx, e.currentTarget.value, e.currentTarget)}
 						/>
 						<button
 							type="button"

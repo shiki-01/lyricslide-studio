@@ -209,6 +209,31 @@ def test_normalize_resolves_duplicates_sorts_and_clamps() -> None:
     assert normalized[3].words[0].end_ms >= normalized[3].words[0].start_ms
 
 
+def test_normalize_dedupes_word_starts_and_strips_phantom_spaces() -> None:
+    raw = [
+        AlignedLine(
+            index=0,
+            id="w-dup",
+            timestamp=1000,
+            end_timestamp=3000,
+            text="君と見た空",
+            confidence=0.9,
+            words=[
+                AlignedWord(text=" ", start_ms=900, end_ms=950, confidence=0.4),
+                AlignedWord(text=" 君と", start_ms=950, end_ms=1000, confidence=0.9),
+                AlignedWord(text=" 見た", start_ms=1000, end_ms=1000, confidence=0.85),
+                AlignedWord(text=" 空", start_ms=1000, end_ms=2000, confidence=0.8),
+            ],
+        )
+    ]
+    normalized = normalize_for_lyricslide(raw, 5000, "always", 1500)
+    words = normalized[0].words
+    assert [w.text for w in words] == ["君と", "見た", "空"]
+    assert [w.start_ms for w in words] == [1000, 1001, 1002]
+    assert all(words[i].start_ms > words[i - 1].start_ms for i in range(1, len(words)))
+    assert all(w.end_ms > w.start_ms for w in words)
+
+
 def test_normalize_end_timestamp_modes_always_gap_never() -> None:
     base_lines = [
         AlignedLine(

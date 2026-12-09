@@ -6,6 +6,7 @@
  * proposed rows (and word timings) are merged back into the project.
  */
 
+import { ensureUniqueWordTimings } from '$lib/formats/validator';
 import {
 	cloneLine,
 	createLineId,
@@ -226,7 +227,7 @@ export function applyMergeModeSelection(
 }
 
 function toWordTimings(proposed: AlignedLine): WordTiming[] {
-	return proposed.words.map((w) => {
+	const mapped = proposed.words.map((w) => {
 		const startMs = Math.max(0, Math.round(w.startMs));
 		const endMs = Math.max(startMs, Math.round(w.endMs));
 		return {
@@ -236,6 +237,7 @@ function toWordTimings(proposed: AlignedLine): WordTiming[] {
 			confidence: w.confidence
 		};
 	});
+	return ensureUniqueWordTimings(mapped);
 }
 
 function mergeFormatProps(

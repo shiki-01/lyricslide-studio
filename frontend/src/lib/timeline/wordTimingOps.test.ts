@@ -136,6 +136,15 @@ describe('adjustWordStart', () => {
 
 		expect(result).toEqual(lines);
 	});
+
+	it('never lands on prevWord.startMs even when prevWord has 0ms duration', () => {
+		const words = [word('a', 1_000, 1_000), word('b', 1_200, 1_500)];
+		const lines = [lineWithWords({}, words)];
+
+		const result = adjustWordStart(lines, 'l1', 1, 900, { linkPrevEnd: false });
+
+		expect(result[0].formatProps?.words?.[1].startMs).toBe(1_001);
+	});
 });
 
 describe('adjustWordEnd', () => {
@@ -286,5 +295,23 @@ describe('moveWordSegment', () => {
 		const result = moveWordSegment(lines, 'missing', 0, 100);
 
 		expect(result).toEqual(lines);
+	});
+
+	it('prevents an open word from landing on nextWord.startMs when dragged right', () => {
+		const words = [word('hello', 1_000), word('world', 2_000)];
+		const lines = [lineWithWords({}, words)];
+
+		const result = moveWordSegment(lines, 'l1', 0, 5_000);
+
+		expect(result[0].formatProps?.words?.[0].startMs).toBe(1_999);
+	});
+
+	it('prevents a word from landing on prevWord.startMs even when prevWord has 0ms duration', () => {
+		const words = [word('a', 1_000, 1_000), word('b', 1_200, 1_500)];
+		const lines = [lineWithWords({}, words)];
+
+		const result = moveWordSegment(lines, 'l1', 1, -5_000);
+
+		expect(result[0].formatProps?.words?.[1].startMs).toBe(1_001);
 	});
 });

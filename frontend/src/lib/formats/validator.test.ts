@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StudioLyricsLine } from '../types/lyrics';
-import { autoFixLines, validateLines } from './validator';
+import { autoFixLines, ensureUniqueWordTimings, validateLines } from './validator';
 
 function line(partial: Partial<StudioLyricsLine> & { timestamp: number; text: string }): StudioLyricsLine {
 	return { id: partial.id ?? `id-${partial.timestamp}-${Math.random()}`, ...partial };
@@ -88,6 +88,38 @@ describe('validateLines', () => {
 			line({ timestamp: 1000, text: 'a', formatProps: { words: [{ text: 'a', startMs: 1200, endMs: 1100 }] } })
 		]);
 		expect(issues.some((i) => i.code === 'WORD_OUT_OF_RANGE')).toBe(true);
+	});
+
+	it('flags DUPLICATE_WORD_TIMESTAMP when adjacent words share or invert startMs', () => {
+		const same = validateLines([
+			line({
+				timestamp: 1000,
+				endTimestamp: 2000,
+				text: 'ab',
+				formatProps: {
+					words: [
+						{ text: 'a', startMs: 1000, endMs: 1000 },
+						{ text: 'b', startMs: 1000, endMs: 1500 }
+					]
+				}
+			})
+		]);
+		expect(same.some((i) => i.code === 'DUPLICATE_WORD_TIMESTAMP' && i.severity === 'warning')).toBe(true);
+
+		const inverted = validateLines([
+			line({
+				timestamp: 1000,
+				endTimestamp: 2000,
+				text: 'ab',
+				formatProps: {
+					words: [
+						{ text: 'a', startMs: 1200, endMs: 1400 },
+						{ text: 'b', startMs: 1100, endMs: 1500 }
+					]
+				}
+			})
+		]);
+		expect(inverted.some((i) => i.code === 'DUPLICATE_WORD_TIMESTAMP' && i.severity === 'warning')).toBe(true);
 	});
 
 	it('is clean for well-formed lines', () => {
@@ -183,5 +215,58 @@ describe('autoFixLines', () => {
 		const fixed = autoFixLines(messy);
 		const issues = validateLines(fixed);
 		expect(issues.filter((i) => i.severity === 'error')).toEqual([]);
+	});
+
+	it('deduplicates word startMs inside line bounds so DUPLICATE_WORD_TIMESTAMP is resolved', () => {
+		const fixed = autoFixLines([
+			line({
+				timestamp: 1000,
+				endTimestamp: 2000,
+				text: 'abc',
+				formatProps: {
+					words: [
+						{ text: 'a', startMs: 1000, endMs: 1000 },
+						{ text: 'b', startMs: 1000, endMs: 1500 },
+						{ text: 'c', startMs: 2000, endMs: 2500 }
+					]
+				}
+			})
+		]);
+		const words = fixed[0].formatProps?.words ?? [];
+		expect(words.map((w) => w.startMs)).toEqual([1000, 1001, 1999]);
+		expect(words[0].endMs).toBe(1001);
+		expect(words[2].endMs).toBe(2000);
+		expect(validateLines(fixed).some((i) => i.code === 'DUPLICATE_WORD_TIMESTAMP')).toBe(false);
+	});
+});
+
+describe('ensureUniqueWordTimings', () => {
+	it('preserves word order and undefined endMs while enforcing strictly increasing starts', () => {
+		const res = ensureUniqueWordTimings([
+			{ text: 'first', startMs: 1000 },
+			{ text: 'second', startMs: 1000 },
+			{ text: 'third', startMs: 900 }
+		]);
+		expect(res).toEqual([
+			{ text: 'first', startMs: 1000 },
+			{ text: 'second', startMs: 1001 },
+			{ text: 'third', startMs: 1002 }
+		]);
+	});
+
+	it('shifts words back when colliding at maxEndMs so all remain within bounds', () => {
+		const res = ensureUniqueWordTimings(
+			[
+				{ text: 'a', startMs: 2000, endMs: 2000 },
+				{ text: 'b', startMs: 2000, endMs: 2000 },
+				{ text: 'c', startMs: 2000, endMs: 2000 }
+			],
+			{ minStartMs: 1000, maxEndMs: 2000 }
+		);
+		expect(res).toEqual([
+			{ text: 'a', startMs: 1997, endMs: 1998 },
+			{ text: 'b', startMs: 1998, endMs: 1999 },
+			{ text: 'c', startMs: 1999, endMs: 2000 }
+		]);
 	});
 });

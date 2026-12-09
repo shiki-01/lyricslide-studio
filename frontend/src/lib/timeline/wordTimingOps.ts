@@ -106,16 +106,12 @@ export function adjustWordStart(
 		? (prevWord as WordTiming).startMs + 1
 		: Math.max(
 				line.timestamp,
-				prevWord ? prevWord.endMs ?? prevWord.startMs + 1 : line.timestamp
+				prevWord ? Math.max(prevWord.startMs + 1, prevWord.endMs ?? prevWord.startMs + 1) : line.timestamp
 			);
 
 	const effectiveLineEnd = line.endTimestamp ?? opts.maxEndMs ?? Infinity;
-	const upperBound =
-		word.endMs !== undefined
-			? word.endMs - 1
-			: nextWord
-				? nextWord.startMs - 1
-				: effectiveLineEnd - 1;
+	const nextCap = nextWord ? nextWord.startMs - 1 : effectiveLineEnd - 1;
+	const upperBound = word.endMs !== undefined ? Math.min(word.endMs - 1, nextCap) : nextCap;
 
 	const clampedStart = Math.round(Math.max(lowerBound, Math.min(upperBound, targetStartMs)));
 
@@ -166,12 +162,19 @@ export function moveWordSegment(
 	if (!resolved || !Number.isFinite(deltaMs)) return cloneLines(lines);
 	const { lineIdx, line, words, word, prevWord, nextWord } = resolved;
 
-	const lowerBound = prevWord ? prevWord.endMs ?? prevWord.startMs + 1 : line.timestamp;
+	const lowerBound = prevWord
+		? Math.max(prevWord.startMs + 1, prevWord.endMs ?? prevWord.startMs + 1)
+		: line.timestamp;
 	const upperBound = nextWord ? nextWord.startMs : line.endTimestamp ?? opts.maxEndMs ?? Infinity;
 
 	const hasDuration = word.endMs !== undefined;
-	const duration = hasDuration ? Math.round((word.endMs as number) - word.startMs) : 0;
-	const upperBoundForStart = hasDuration ? upperBound - duration : upperBound;
+	const duration = hasDuration ? Math.max(0, Math.round((word.endMs as number) - word.startMs)) : 0;
+	const upperBoundForStart =
+		hasDuration && duration > 0
+			? upperBound - duration
+			: nextWord
+				? nextWord.startMs - 1
+				: upperBound;
 
 	const rawTargetStart = word.startMs + deltaMs;
 	const clampedStart = Math.round(Math.max(lowerBound, Math.min(upperBoundForStart, rawTargetStart)));
